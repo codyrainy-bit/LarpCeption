@@ -18,10 +18,14 @@
 //! rebuilds the table when a world loads, and a save or a story script sets its
 //! own season again.
 //!
-//! On by default; `LARP_RAIN_FIX=0` turns it off. `LARP_RAIN_SEASON` holds a
+//! Opt-in: `LARP_RAIN_FIX=1` turns it on. `LARP_RAIN_SEASON` holds a
 //! season and defaults to mode 1, "Regular" (`calendar`: follow the in-game
 //! month); `winter`/`spring`/`summer`/`autumn` lock one, and `game` leaves the
 //! title's own alone (fix the rain only).
+//!
+//! It is off by default because rain rendering is expensive and this build is
+//! CPU-bound on the per-draw "preparing" cost: giving 45 weather types their
+//! rain drops frames noticeably, so it is a deliberate opt-in.
 //!
 //! All writes are aligned single words (an 8-byte preset pointer, a 4-byte
 //! season index), so the title never sees a torn value even though this runs on
@@ -82,12 +86,13 @@ const SEASON_HASHES: [u32; 4] = [0x3eac_282a, 0x6a4f_dbc9, 0x91f6_d955, 0x6c51_f
 
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 
-/// Whether `LARP_RAIN_FIX` asks for the fix: on unless it is explicitly off.
+/// Whether `LARP_RAIN_FIX=1` asks for the fix: opt-in.
+///
+/// Off by default: with it on, rain actually renders - that is the point - and
+/// the extra draws cost frames on a CPU-bound build, so it stays off until the
+/// user asks for it.
 fn enabled() -> bool {
-    match std::env::var("LARP_RAIN_FIX") {
-        Ok(v) => !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no"),
-        Err(_) => true,
-    }
+    std::env::var("LARP_RAIN_FIX").is_ok_and(|v| v.trim() == "1")
 }
 
 /// The season to hold, or `None` to leave the title's own alone.
@@ -110,10 +115,10 @@ fn season_want() -> Option<i32> {
 }
 
 /// Applies the rain fix for the title mapped at `base`, on a thread of its own
-/// that keeps it applied. Nothing is armed when `LARP_RAIN_FIX=0`.
+/// that keeps it applied. Nothing is armed unless `LARP_RAIN_FIX=1`.
 pub fn install(base: usize) {
     if !enabled() {
-        tracing::debug!("rain: not installed (LARP_RAIN_FIX=0)");
+        tracing::debug!("rain: not installed (LARP_RAIN_FIX=1 enables it)");
         return;
     }
     if INSTALLED.swap(true, Ordering::AcqRel) {
