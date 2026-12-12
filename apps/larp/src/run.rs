@@ -269,6 +269,10 @@ pub fn run(
     crate::hooks::turn_limit(&hash, image.base());
     crate::hooks::rain_height_range(&hash, image.base());
     crate::weather::install(&hash, image.base());
+    // Rain fix: the title's rainy weather kinds have dry presets, so rain
+    // clouds bring no rain; this gives them their kind's rainy preset and
+    // holds a season (mode 1, "Regular") - the port of the community fix.
+    crate::rain::install(image.base());
     // The mouse on the world map (build 1.0.2.1 only), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { larp_hle::mapmouse::install(image.base()) };

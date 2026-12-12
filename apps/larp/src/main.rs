@@ -19,6 +19,7 @@ mod mods;
 mod nvprofile;
 mod pieces;
 mod rage_opt;
+mod rain;
 mod run;
 mod shader;
 mod subrender;
