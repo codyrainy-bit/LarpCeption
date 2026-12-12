@@ -35,19 +35,19 @@ jobs:
           - variant: intel
             config: .cargo/config.intel.toml
             asset: larp-intel.exe
-            cflags: "-march=x86-64-v3 -mtune=alderlake -mgfni -mvaes -mvpclmulqdq -msha -maes -mpclmul -madx -mrdrnd -mrdseed -mprfchw -mclflushopt -mxsavec -mxsaveopt -mxsaves -flto=thin"
+            cflags: "-march=x86-64-v3 -flto=thin"
           - variant: amd-zen3
             config: .cargo/config.znver3.toml
             asset: larp-amd-zen3.exe
-            cflags: "-march=znver3 -flto=thin"
+            cflags: "-march=x86-64-v3 -flto=thin"
           - variant: amd-zen4
             config: .cargo/config.znver4.toml
             asset: larp-amd-zen4.exe
-            cflags: "-march=znver4 -flto=thin"
+            cflags: "-march=x86-64-v3 -flto=thin"
           - variant: avx2
             config: .cargo/config.avx2.toml
             asset: larp-avx2.exe
-            cflags: "/arch:AVX2"
+            cflags: "-march=x86-64-v3 -flto=thin"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
