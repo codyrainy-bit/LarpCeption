@@ -1979,6 +1979,10 @@ pub fn camera_source(blake3_hex: &str, base: usize) -> bool {
 /// The FidelityFX object's render size as it was.
 static FSR_RENDER_SIZE: AtomicUsize = AtomicUsize::new(0);
 
+/// The render size last handed to the title, so a change of the upscaler or of
+/// the render size while it runs is seen, and the renderer reset for it.
+static LAST_RENDER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// The frame reset's callback that sets the sizes, as it was.
 static RESET_SIZES: AtomicUsize = AtomicUsize::new(0);
 
@@ -2035,6 +2039,23 @@ extern "system" fn fsr_render_size(fsr: usize, width: *mut i32, height: *mut i32
     let original: Original = unsafe { std::mem::transmute(FSR_RENDER_SIZE.load(Ordering::Acquire)) };
     original(fsr, width, height, out_width, out_height);
     let (w, h) = larp_hle::dlss::render_size(out_width, out_height);
+    // A change of the upscaler or of the render size while the title runs: it
+    // makes its renderer's resources again for the new size, so nothing of ours
+    // may still hold, or hold in flight, targets of the old one (a shadow mask
+    // left at the old size draws nothing). The presenter does the same before
+    // resizing the swap chain.
+    let packed = ((w as u32 as u64) << 32) | (h as u32 as u64);
+    let prev = LAST_RENDER.swap(packed, Ordering::AcqRel);
+    if prev != 0 && prev != packed {
+        tracing::info!(
+            old_w = (prev >> 32) as u32,
+            old_h = (prev & 0xffff_ffff) as u32,
+            new_w = w,
+            new_h = h,
+            "upscaler: render size changed while the title runs; resetting the renderer"
+        );
+        larp_hle::renderer_resetting();
+    }
     // SAFETY: the two results the title's function has just written.
     unsafe {
         width.write(w);

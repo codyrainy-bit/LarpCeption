@@ -24,6 +24,7 @@ CXXFLAGS_x86_64_pc_windows_msvc = "/arch:AVX2"
 
 [target.x86_64-pc-windows-msvc]
 # AVX2 / BMI2 / FMA baseline, plus PGO from the merged profile.
+linker = "rust-lld.exe"
 rustflags = ["-C", "target-cpu=x86-64-v3", "-C", "profile-use=__PGO_PROFILE__"]
 
 [unstable]

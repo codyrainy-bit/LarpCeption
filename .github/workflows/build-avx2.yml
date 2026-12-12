@@ -44,6 +44,10 @@ jobs:
             config: .cargo/config.znver4.toml
             asset: larp-amd-zen4.exe
             cflags: "-march=znver4 -flto=thin"
+          - variant: avx2
+            config: .cargo/config.avx2.toml
+            asset: larp-avx2.exe
+            cflags: "/arch:AVX2"
     steps:
       - name: Checkout
         uses: actions/checkout@v4

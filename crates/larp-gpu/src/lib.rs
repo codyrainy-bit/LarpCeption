@@ -94,6 +94,7 @@ mod halves;
 pub mod hdr;
 pub(crate) mod hudless;
 mod host;
+pub use host::renderer_resetting;
 pub mod nvapi;
 mod indirect;
 pub mod list;

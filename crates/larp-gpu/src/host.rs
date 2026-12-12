@@ -6631,6 +6631,19 @@ pub(crate) fn settle_for_suspend() {
     settle_now(WHY_SYNC);
 }
 
+/// The title's renderer is being reset while it runs (a change of the upscaler
+/// or of the render size): finish the flights in the air and let frame
+/// generation rebuild for the new size, as the presenter does before it resizes
+/// the swap chain (`Host::present`). Nothing of ours may still hold, or hold in
+/// flight, render targets of the old size when the title makes its renderer's
+/// resources again: a shadow mask (or another size-tied target) left at the old
+/// size is read as the new one and draws nothing.
+pub fn renderer_resetting() {
+    settle_now(WHY_SYNC);
+    crate::dlssfg::before_resize();
+    crate::slfg::resizing();
+}
+
 /// Since the last frame-rate line, with [`late`]: the most host lists
 /// waiting in [`Line::landed`] at once, and the longest time in
 /// microseconds from a flight's landing to the reset of its lists.

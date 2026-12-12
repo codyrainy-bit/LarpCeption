@@ -45,6 +45,7 @@ pub mod vehicle;
 pub use host::HostPolicy;
 pub use registry::{HleExport, HleModule, registry};
 pub use larp_gpu::on_frame_present;
+pub use larp_gpu::renderer_resetting;
 pub use larp_gpu::set_defer_heap_pass;
 pub use larp_gpu::bvh;
 pub use larp_gpu::cardmem;
