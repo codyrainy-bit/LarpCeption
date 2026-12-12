@@ -1,0 +1,332 @@
+================================================================================
+RAGE 9 CPU OPTIMIZATION PIPELINE — LarpCeption
+Detailed handoff / work order
+================================================================================
+
+0. WHAT THIS IS
+---------------
+A repeatable pipeline to reduce CPU frame time in the TITLE's own x86-64 code
+(game_scarlett_master.exe, RAGE 9), inside the LarpCeption emulator/compat layer.
+It is NOT about optimizing larp.exe, and NOT about PGO/BOLT.
+
+Deliverable of one cycle:
+  - a ranked list of hot title functions (RVA + % CPU),
+  - disassembly + explanation of the top candidates,
+  - one safe, byte-verified, opt-in optimization,
+  - proof of visual parity on identical frames,
+  - before/after frame-time numbers (median / P95 / P99 / FPS).
+
+
+1. WHY (the numbers)
+--------------------
+- The Xbox Series title is native x86-64 and runs directly on the host CPU.
+- larp.exe is only the API/GPU compatibility layer; its own CPU cost is roughly
+  5 ms/frame.
+- PGO/BOLT only recompile larp.exe, so they can only improve that ~5 ms, i.e.
+  at most a few tenths of a millisecond — under one frame. Not the win.
+- The real per-frame CPU time is inside the title. To move FPS you must find the
+  hot title functions and make them cheaper at runtime.
+- The fork already does this with byte-verified in-memory patches and
+  whole-function detours (see section 3). The job here is to extend that
+  systematically, guided by profiling.
+
+Target title build tested:
+  Xbox Series master
+  b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93
+
+
+2. GLOSSARY
+-----------
+RVA        Relative Virtual Address: offset of code from the start of the image.
+           Stable across runs. "GAME+0x4d9f200" means title_base + 0x4d9f200.
+PE         Portable Executable (the .exe). Contains the .pdata function table.
+.pdata     Windows x64 exception/unwind table. Each entry starts a function, so
+           an address can be mapped to its function start. The profiler already
+           groups by .pdata, so its function list is function-level.
+prologue   The first N bytes of a function. Used as a signature to confirm we are
+           patching the exact expected code; if bytes differ, skip (fail safe).
+detour     A jump written at a function's entry that redirects execution to our
+           code. The fork uses a 5-byte `jmp rel32` into a 14-byte
+           `jmp qword ptr [rip+0]` absolute stub ("zero-clobber tail jump").
+self       CPU time spent executing inside a function itself (not in callees).
+inclusive  CPU time in a function plus everything it calls.
+P50/P95/P99  Median / 95th / 99th percentile frame time. P99 is the "1% low".
+parity     Two builds produce identical rendered output for the same frames.
+
+
+3. WHAT ALREADY EXISTS (USE IT; DO NOT REINVENT)
+------------------------------------------------
+3.1 Sampler / profiler — crates/larp-loader/src/rea_prof.rs
+    Enable:   set "LARP_REA_PROFILE=%ROOT%\logs\rea.txt"
+    Zero cost when unset (one atomic check per Present).
+    Behaviour while set:
+      - A high-priority thread wakes every 5 ms and samples each title thread's
+        RIP with GetThreadContext (suspend/resume), reading the live stack.
+      - Statistical sampling every ~15 ms (~66 Hz); per-thread CPU deltas via
+        QueryThreadCycleTime.
+      - Thread list re-scanned periodically; names/start addresses resolved.
+      - Summary flushed to `rea.txt` about every 8 s.
+      - A sidecar `<rea.txt>.events.log` receives STALL_SNAPSHOT dumps when a
+        frame stalls past escalating thresholds (first at 120 ms), including
+        every thread's stack and memory counters.
+    Output sections in rea.txt (exact headers):
+      === REA_PROFILE_SUMMARY ticks=N ===
+      BASES game=0x..0x larp=0x..0x
+      MEM avail_phys_mb=.. avail_page_mb=.. ws_mb=.. priv_mb=.. pf_total=..
+      FRAMES n=.. mean=..ms min=..ms med=..ms p95=..ms p99=..ms max=..ms
+             avg_draws=.. >100ms=.. >150ms=.. >500ms=..
+      === THREADS (sorted by CPU cycles) ===
+      === FRAME_PHASE_TIMELINE (active% per 2ms bin, 0..48ms after Present) ===
+      === ACTIVE_CPU_BY_MODULE ===
+      === TOP_GAME_FUNCTIONS_SELF (grouped by .pdata) ===
+          GAME+0x<rva> samples=<n> cyc_pct=<..>% threads=[T<tid>:<n>,...]
+      === TOP_GAME_FUNCTIONS_INCLUSIVE (grouped by .pdata) ===
+      === TOP_SELF_RIPS (active CPU) ===
+      === TOP_INCLUSIVE_PCS (active CPU) ===
+      === TOP_GAME_TO_EXTERNAL_CALLS ===
+          GAME+0x<rva> -> <module!function> samples=.. cyc_pct=..%
+      === TOP_CRITICAL_WAIT_CHAINS (threads with >=40 active samples) ===
+      === PER_THREAD_BREAKDOWN (top 32 active threads) ===
+    The STALL_SNAPSHOT in `.events.log` is the "exact moment" record: frame,
+    stalled_ms, draws, memory, and the top 16 stack frames of every live thread.
+
+3.2 Live instruction patches — apps/larp/src/rage_opt.rs
+    Existing examples: LARP_PSO_CACHE, LARP_CAS_TO_LOCK_ADD, LARP_DIV4_PATCH,
+    fast tanf, fast scan. Pattern:
+      - store target RVA + expected prologue bytes,
+      - verify bytes at base+RVA,
+      - write replacement bytes under VirtualProtect(PAGE_EXECUTE_READWRITE),
+      - restore protection, FlushInstructionCache,
+      - skip and log if bytes differ.
+    Optional low-level helpers in crates/larp-loader/src/detour.rs:
+      pub unsafe fn detour(target, entry, hook)      // 5-byte jmp + relay
+      pub unsafe fn replace(target, entry, hook)     // entry bytes -> hook
+      pub unsafe fn call_site(target, old: [u8;5], hook)
+    These handle VirtualProtect + FlushInstructionCache for you.
+
+3.3 Whole-function replacement — crates/larp-recomp
+    Clean-room Rust reimplementations of hot title functions:
+      tables, ring, mem, sync, render, lookup, alloc, lod, spatial, core_rt,
+      jobs, stream_gc, readback.
+    Each target: { name, offset, expected prologue, replacement fn }.
+    verify_target() checks bytes; a DetourPool emits a 14-byte absolute
+    tail-jump stub; install writes a 5-byte `jmp rel32` at the entry.
+    Env control:
+      LARP_RECOMP=0|1|2   (master; UNSET DEFAULTS TO 1 = ON)
+      LARP_RECOMP_<SUBSYSTEM>=0|1   per subsystem
+    IMPORTANT CURRENT FINDING:
+      Enabling the 52/55 small-function recomp set was measured as a net
+      regression (detour bridge overhead). The launchers therefore set
+      LARP_RECOMP=0. Do not re-enable it wholesale.
+      LARP_RECOMP_RENDER=1 causes DXGI_ERROR_DEVICE_HUNG under 8 workers.
+      LARP_RECOMP_TABLES=1 conflicts with hooks::descriptor_tables.
+    Use this machinery for ONE carefully chosen function at a time, not the set.
+
+3.4 Frame capture — crates/larp-gpu/src/capture.rs
+      LARP_CAPTURE=<folder>            capture PNGs of presented frames.
+      LARP_CAPTURE_FRAMES=<n,n,...>    save these frame numbers (comma list).
+      LARP_CAPTURE_WORLD=1             also capture the 2nd and 6th frame after.
+      LARP_DUMP_TARGETS (diagnostics)  dump target/operation/byte data.
+      F7 (or a file named `now`)       capture on demand.
+    Files: frame-<n>.png, and frame-<n>-ops.txt (draw/dispatch/copy/cell dumps).
+
+3.5 Frame-time comparison — tools/frame-report/frame_report.py
+    python frame_report.py run.log <start> <end> <out-stem>
+    Reports FPS from frame-weighted ms, median of window P95, largest interval.
+    LARP_CARD_TIMES=1 adds GPU timing columns (same frame count).
+
+3.6 Disassembly / image info
+      iced-x86  (already a dependency of apps/larp) — decode x86-64.
+      larp-pe  (ImageInfo) — headers, sections, .pdata lookups.
+
+
+4. THE PIPELINE (DETAILED)
+--------------------------
+STEP 0 — FREEZE A TEST SCENE
+  - Pick one save, one position, one short route/duration (60–90 s).
+  - Record and keep identical: console (series-s/series-x), resolution, upscaler
+    (DLSS/FSR/none), frame-gen, worker counts (LARP_SUBRENDER_WORKERS), power
+    profile, and weather/time-of-day (weather changes FPS).
+  - Note the title build hash from the log; patches are build-specific.
+
+STEP 1 — PROFILE
+  Add to the launcher (temporarily):
+      set "LARP_REA_PROFILE=%ROOT%\logs\rea.txt"
+  Play the frozen scene, quit.
+  Produces logs\rea.txt and logs\rea.txt.events.log.
+  NOTE: the profiler has sampling overhead; use it to LOCATE hotspots, not for
+  final FPS numbers. Final numbers come from normal (profile-off) runs.
+
+STEP 2 — RANK
+  Read rea.txt:
+    - Start with FRAMES (sanity: n, med, p99, >100ms count).
+    - Use TOP_GAME_FUNCTIONS_SELF (per-function self CPU, already grouped by
+      .pdata) and TOP_GAME_FUNCTIONS_INCLUSIVE.
+    - Use TOP_SELF_RIPS to see the exact instruction address inside a hot
+      function (helps disassembly entry point).
+    - Check THREADS: is the hot function on the render thread, subrender
+      workers, audio, or a job worker?
+    - Check TOP_GAME_TO_EXTERNAL_CALLS: if the title burns time inside
+      larp/D3D12/driver, the fix may be an HLE fast path, not a title patch.
+    - Check TOP_CRITICAL_WAIT_CHAINS: if the frame is dominated by waits, the
+      problem is what it waits on (e.g. a lock or upload), not the waiting code.
+  Open logs\rea.txt.events.log and find STALL_SNAPSHOT entries: the top self
+  frames at the stall are prime suspects.
+  Produce a table: rank | RVA | self% | incl% | thread | short description.
+
+STEP 3 — DISASSEMBLE
+  - Map address -> function with larp-pe (.pdata), or use the RVA the profiler
+    already grouped by.
+  - Read bytes: from the PE on disk, or live memory if the title rewrites code.
+  - Decode with iced-x86; annotate calls/branches.
+  - Identify: leaf or not; pure or stateful; inputs/outputs; invariants;
+    whether it touches engine globals, locks, or GPU state.
+  - Sanity-check the function size and that the hot RIP sits inside it.
+
+STEP 4 — PICK A TARGET
+  Good first targets:
+    - leaf/pure functions (math, hashing, table lookup, allocator fast path),
+    - small hot loops with redundant work (repeated loads, recompute, branches),
+    - functions with a clean ABI and no engine-state mutation.
+  Avoid:
+    - functions that mutate deep engine state or ordering,
+    - timing/RNG-sensitive code,
+    - code whose semantics are not fully understood,
+    - anything that would change what is rendered.
+
+STEP 5 — IMPLEMENT ONE CHANGE
+  Choose the lighter mechanism that fits.
+
+  A) INSTRUCTION PATCH (preferred for tiny, local wins)
+     - Add a const target RVA + expected bytes (include the operand bytes you
+       depend on, not just the prologue).
+     - Verify live bytes; if mismatch, log and return (fail safe).
+     - Write the replacement under VirtualProtect(PAGE_EXECUTE_READWRITE);
+       restore; FlushInstructionCache. `detour::` helpers already do this.
+     - Gate with a new env var, DEFAULT OFF.
+     Example (existing): LARP_DIV4_PATCH replaces a 40-cycle `div rcx` with
+     `shr eax, 2` for one format path.
+
+  B) WHOLE-FUNCTION REPLACEMENT (for a function worth rewriting in Rust)
+     - Add a FunctionTarget { name, offset, prologue, replacement } in the
+       appropriate larp-recomp module.
+     - verify_target() at startup; only install if bytes match.
+     - DetourPool + tail-jump stub + 5-byte jmp at entry.
+     - Wire into gpu tracking if it replaces a GPU-related function.
+     - Gate with LARP_RECOMP_<SUBSYSTEM>=1 (or a dedicated env var), default off.
+
+  Always: one change at a time; keep a registry entry (build hash, RVA, expected
+  bytes, reason, env flag).
+
+STEP 6 — VISUAL PARITY GATE (MANDATORY)
+  - Capture the same visual moments before and after:
+        set "LARP_CAPTURE=%ROOT%\logs\cap-before"
+        set "LARP_CAPTURE_FRAMES=120,240,360"     (or capture on demand with F7
+                                                    at a fixed camera pose)
+    Use a diagnostics build + LARP_DUMP_TARGETS for target/operation dumps.
+  - Compare identical frames. For integer targets, require byte-identical PNGs.
+    For DLSS/FP paths, either disable upscaling for the parity run or compare the
+    pre-upscale dumped targets; document any tolerance.
+  - Run `cargo test` (and the workspace tests).
+  - If parity fails: do not ship, regardless of FPS.
+
+  Practical determinism tips:
+    - fixed save, fixed route, fixed duration, fixed worker count,
+    - disable DLSS frame-gen for parity runs,
+    - prefer on-demand capture (F7) at a fixed pose over relying on frame
+      numbers, because load time shifts frame indices between runs.
+
+STEP 7 — MEASURE (A/B, profile OFF)
+  - Same scene, same settings, >=60 s, 2–3 repetitions.
+  - Compare: FRAMES med/P95/P99 and >100ms count (from rea.txt if profiling, or
+    the host's `times between presents ... median ... 95th ... 99th ...` lines),
+    plus FPS.
+  - Keep a change only if parity passes AND median and/or P99 improves beyond
+    run noise. Otherwise revert and record it as rejected.
+  - Use tools/frame-report for windows; LARP_CARD_TIMES=1 for GPU columns.
+
+STEP 8 — RECORD
+  Write: candidate RVA, what it does, the change, parity result, before/after
+  med/P99/FPS, and shipped/rejected. Update docs when a result is settled.
+
+
+5. GUARDRAILS / CHECKLIST
+-------------------------
+[ ] Never patch unverified bytes; always verify and fail safe.
+[ ] Every optimization is env-gated and default OFF until parity passes.
+[ ] One change per measurement; never batch.
+[ ] No global AVX-512 (12th–15th Gen consumer CPUs lack it). If a 512-bit path
+    is worth it, use runtime dispatch: is_x86_feature_detected!("avx512f").
+[ ] Do not change game state, RNG, timing, or render order.
+[ ] Do not re-enable LARP_RECOMP wholesale; never LARP_RECOMP_RENDER/TABLES.
+[ ] Do not spend time on PGO/BOLT.
+[ ] Record the title build hash with every patch (prologues are build-specific).
+
+
+6. DELIVERABLES
+---------------
+1. Ranked hot-function table from rea.txt for the frozen scene.
+2. Disassembly + description of the top 3–5 functions.
+3. One byte-verified, opt-in optimization of the best candidate.
+4. Parity evidence (identical captured frames + tests).
+5. A/B numbers (median, P99, FPS) before/after.
+6. A short "keep/reject" note.
+
+
+7. READY-TO-PASTE PROMPT FOR AN AI AGENT
+----------------------------------------
+You are working in the LarpCeption repo (Windows, Rust; Xbox Series x86-64 title
+game_scarlett_master.exe, build b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93).
+Goal: reduce CPU frame time in the TITLE's own code, not in larp.exe. Do NOT use
+PGO/BOLT and do NOT re-enable the small-function LARP_RECOMP set (measured
+regressions; never LARP_RECOMP_RENDER or _TABLES).
+
+1) Profile a frozen 60–90 s scene with LARP_REA_PROFILE=logs\rea.txt. Parse
+   crates/larp-loader/src/rea_prof.rs output: sections FRAMES,
+   TOP_GAME_FUNCTIONS_SELF/INCLUSIVE (grouped by .pdata), TOP_SELF_RIPS,
+   THREADS, TOP_GAME_TO_EXTERNAL_CALLS, TOP_CRITICAL_WAIT_CHAINS; read
+   logs\rea.txt.events.log for STALL_SNAPSHOT. Produce a ranked hot-function
+   table (RVA, self%, incl%, thread).
+
+2) Map the top RVAs with larp-pe, read the bytes, disassemble with iced-x86, and
+   explain what each function does and whether it is leaf/pure/stateful.
+
+3) Pick the safest hot leaf/pure function. Implement ONE change:
+   - instruction patch following apps/larp/src/rage_opt.rs (verify expected
+     bytes, VirtualProtect, write, FlushInstructionCache, env-gated, default
+     off, clean fallback), or
+   - whole-function replacement following crates/larp-recomp (FunctionTarget,
+     verify_target, TailJumpStub/DetourPool, 5-byte jmp), env-gated, default off.
+
+4) Prove visual parity with LARP_CAPTURE / LARP_CAPTURE_FRAMES (or F7 at a fixed
+   pose) on identical frames before/after; run the tests. If frames differ, do
+   not ship.
+
+5) A/B the same scene with profiling OFF (median ms, P95/P99, FPS, >100ms count).
+   Keep only if parity passes and numbers improve beyond noise; otherwise revert.
+   Report RVA, assembly, change, parity result, before/after numbers.
+
+
+8. QUICK ENVIRONMENT REFERENCE
+------------------------------
+LARP_REA_PROFILE=<path>          enable sampler + stall snapshots (.events.log)
+LARP_CAPTURE=<folder>            save presented frames as PNG
+LARP_CAPTURE_FRAMES=<n,n,...>    which frame numbers to save
+LARP_CAPTURE_WORLD=1             also save 2nd and 6th frame after
+LARP_DUMP_TARGETS               (diagnostics) dump target/operation/byte data
+LARP_LOG=info,larp_gpu=debug     log detail
+LARP_CARD_TIMES=1                GPU timing columns for frame-report
+LARP_SUBRENDER_WORKERS=<n>       worker count (keep fixed for A/B)
+LARP_RECOMP=0                    keep the small-function recomp OFF
+LARP_<PATCH_NAME>=1              per-patch gate (create one per optimization)
+
+
+9. KNOWN REJECTED DEAD ENDS (do not repeat)
+-------------------------------------------
+- PGO only / BOLT: affects larp.exe (~5 ms), <1 frame.
+- LARP_RECOMP=1 (55 small functions): measured net regression (detour overhead).
+- LARP_RECOMP_RENDER=1: DXGI_ERROR_DEVICE_HUNG under 8 workers.
+- LARP_RECOMP_TABLES=1: conflicts with hooks::descriptor_tables.
+- Broad multi-function micro-trims: see docs/rea-cpu-handoff.md "Tested &
+  Rejected Dead Ends" for prior regressions.
+================================================================================
