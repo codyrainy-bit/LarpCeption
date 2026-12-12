@@ -33,6 +33,7 @@ mod sparse;
 pub mod cardmem;
 mod hostmem;
 mod poolheap;
+mod pressure;
 pub mod heapfeed;
 pub(crate) mod heapahead;
 pub mod inplace;

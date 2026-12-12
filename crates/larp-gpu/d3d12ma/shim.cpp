@@ -158,9 +158,11 @@ using CheckGrowth = BOOL (*)(UINT64 bytes);
 
 static HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DESC* desc,
                      const D3D12_RESOURCE_ALLOCATION_INFO* info, bool on_small, D3D12_RESOURCE_STATES state, CheckGrowth check_growth,
-                     ID3D12Resource** texture, UINT32* how) {
+                     ID3D12Resource** texture, UINT32* how, ID3D12Heap** heap, UINT32* pool) {
     *texture = nullptr;
     *how = 0;
+    *heap = nullptr;
+    *pool = 3;
     const int target = (desc->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) != 0;
     D3D12MA::Allocation* piece = nullptr;
     HRESULT hr;
@@ -173,7 +175,8 @@ static HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DE
         *how = 2;
     } else {
         D3D12MA::ALLOCATION_DESC in = {};
-        in.CustomPool = heaps->pools[on_small ? 2 : target];
+        *pool = on_small ? 2 : target;
+        in.CustomPool = heaps->pools[*pool];
         in.Flags = texheap_fit() | D3D12MA::ALLOCATION_FLAG_NEVER_ALLOCATE;
         hr = heaps->allocator->AllocateMemory(&in, info, &piece);
         if (SUCCEEDED(hr)) {
@@ -188,6 +191,7 @@ static HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DE
         }
     }
     if (FAILED(hr)) return hr;
+    *heap = piece->GetHeap();
     hr = device->CreatePlacedResource(piece->GetHeap(), piece->GetOffset(), desc, state, nullptr, IID_PPV_ARGS(texture));
     if (SUCCEEDED(hr)) hr = (*texture)->SetPrivateDataInterface(PIECE, piece);
     // The texture holds the piece now; where it does not, this gives the piece back.
@@ -196,6 +200,7 @@ static HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DE
         (*texture)->Release();
         *texture = nullptr;
     }
+    if (FAILED(hr)) *heap = nullptr;
     return hr;
 }
 
@@ -207,10 +212,12 @@ static HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DE
 // device said it places on 4 KiB and then does not is placed at the default alignment.
 extern "C" HRESULT larp_d3d12ma_texture(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DESC* asked,
                                            D3D12_RESOURCE_STATES state, CheckGrowth check_growth, ID3D12Resource** texture,
-                                           UINT64* bytes, UINT32* how, UINT64* saved) {
+                                           UINT64* bytes, UINT32* how, UINT64* saved, ID3D12Heap** heap, UINT32* pool) {
     *texture = nullptr;
     *how = 0;
     *saved = 0;
+    *heap = nullptr;
+    *pool = 3;
     D3D12_RESOURCE_DESC desc = *asked;
     bool hit = false;
     const auto info = texture_requirements(heaps, device, desc, &hit);
@@ -219,7 +226,7 @@ extern "C" HRESULT larp_d3d12ma_texture(Heaps* heaps, ID3D12Device* device, cons
     if (info.has_small) {
         desc.Alignment = D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT;
         *bytes = info.small_info.SizeInBytes;
-        if (SUCCEEDED(place(heaps, device, &desc, &info.small_info, true, state, check_growth, texture, how))) {
+        if (SUCCEEDED(place(heaps, device, &desc, &info.small_info, true, state, check_growth, texture, how, heap, pool))) {
             *how |= 4 | cached;
             *saved = info.whole.SizeInBytes - info.small_info.SizeInBytes;
             return S_OK;
@@ -227,7 +234,7 @@ extern "C" HRESULT larp_d3d12ma_texture(Heaps* heaps, ID3D12Device* device, cons
         desc.Alignment = asked->Alignment;
     }
     *bytes = info.whole.SizeInBytes;
-    const HRESULT result = place(heaps, device, &desc, &info.whole, false, state, check_growth, texture, how);
+    const HRESULT result = place(heaps, device, &desc, &info.whole, false, state, check_growth, texture, how, heap, pool);
     *how |= cached;
     return result;
 }
