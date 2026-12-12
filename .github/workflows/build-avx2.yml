@@ -7,6 +7,10 @@ name: Build (Windows release variants)
 #   - amd-zen3  : target-cpu=znver3 (Zen 3, no AVX-512)
 #   - amd-zen4  : target-cpu=znver4 (Zen 4 / Z1 Extreme / Ryzen 7000+)
 #
+# A modern clang-cl (LLVM 23) is downloaded because the runner image's clang
+# is too old for its MSVC 14.52 STL (STL1000). It compiles only the C/C++
+# dependencies; Rust carries the per-variant ISA.
+#
 # - Every run uploads `larp-<variant>-win64` (larp.exe + shader-replace).
 # - Pushing a tag like `v2-avx2` also attaches `larp-<variant>.exe` to the
 #   GitHub Release.
@@ -31,12 +35,15 @@ jobs:
           - variant: intel
             config: .cargo/config.intel.toml
             asset: larp-intel.exe
+            cflags: "-march=x86-64-v3 -mtune=alderlake -mgfni -mvaes -mvpclmulqdq -msha -flto=thin"
           - variant: amd-zen3
             config: .cargo/config.znver3.toml
             asset: larp-amd-zen3.exe
+            cflags: "-march=znver3 -flto=thin"
           - variant: amd-zen4
             config: .cargo/config.znver4.toml
             asset: larp-amd-zen4.exe
+            cflags: "-march=znver4 -flto=thin"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -48,12 +55,19 @@ jobs:
           targets: x86_64-pc-windows-msvc
           components: rust-src
 
-      - name: Ensure clang-cl (for the C/C++ dependencies)
+      - name: Install LLVM 23 (clang-cl for the C/C++ dependencies)
         shell: pwsh
         run: |
-          $clang = 'C:\Program Files\LLVM\bin\clang-cl.exe'
+          $dest = 'C:\LLVM23'
+          $clang = Join-Path $dest 'bin\clang-cl.exe'
           if (-not (Test-Path $clang)) {
-            choco install llvm -y --no-progress
+            $url = 'https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.5/clang+llvm-23.1.5-x86_64-pc-windows-msvc.tar.xz'
+            $arc = Join-Path $env:RUNNER_TEMP 'llvm.tar.xz'
+            Write-Host "downloading $url"
+            Invoke-WebRequest -Uri $url -OutFile $arc
+            New-Item -ItemType Directory -Force $dest | Out-Null
+            tar -xf $arc -C $dest --strip-components=1
+            Remove-Item $arc -Force
           }
           if (-not (Test-Path $clang)) { throw "clang-cl not found: $clang" }
           & $clang --version | Select-Object -First 1
@@ -66,6 +80,11 @@ jobs:
           $cfg = (Get-Content '${{ matrix.config }}' -Raw).Replace('__PGO_PROFILE__', $profile)
           New-Item -ItemType Directory -Force .cargo | Out-Null
           Set-Content -Path .cargo/config.toml -Value $cfg -NoNewline
+          $clang = 'C:\LLVM23\bin\clang-cl.exe'
+          "CC_x86_64_pc_windows_msvc=$clang" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CXX_x86_64_pc_windows_msvc=$clang" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CFLAGS_x86_64_pc_windows_msvc=${{ matrix.cflags }}" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CXXFLAGS_x86_64_pc_windows_msvc=${{ matrix.cflags }}" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "--- .cargo/config.toml ---"
           Get-Content .cargo/config.toml
 

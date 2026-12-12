@@ -5,29 +5,61 @@ param(
 )
 
 # Builds one release variant with the repo's fat-LTO + PGO profile and drops
-# the result at dist/larp-<variant>.exe. The local .cargo/config.toml is
-# restored afterwards, so the developer's Zen 4 config is never left changed.
+# the result at dist/larp-<variant>.exe. The local .cargo/config.toml and the
+# CC/CXX/CFLAGS environment are restored afterwards, so the developer's Zen 4
+# setup is never left changed.
+#
+# C/C++ deps are compiled with clang-cl and the variant's ISA here; CI omits
+# this and uses MSVC `/arch:AVX2`, which needs no particular clang version.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
+
+$envKeys = @(
+    'CC_x86_64_pc_windows_msvc',
+    'CXX_x86_64_pc_windows_msvc',
+    'CFLAGS_x86_64_pc_windows_msvc',
+    'CXXFLAGS_x86_64_pc_windows_msvc'
+)
+$savedEnv = @{}
+foreach ($key in $envKeys) { $savedEnv[$key] = [Environment]::GetEnvironmentVariable($key) }
+
 try {
     $configs = @{
         'intel'    = '.cargo/config.intel.toml'
         'amd-zen3' = '.cargo/config.znver3.toml'
         'amd-zen4' = '.cargo/config.znver4.toml'
     }
+    $cflags = @{
+        'intel'    = '-march=x86-64-v3 -mtune=alderlake -mgfni -mvaes -mvpclmulqdq -msha -flto=thin'
+        'amd-zen3' = '-march=znver3 -flto=thin'
+        'amd-zen4' = '-march=znver4 -flto=thin'
+    }
     $configPath = $configs[$Variant]
     $profile = (Join-Path $root 'pgo/merged.profdata').Replace('\', '/')
     if (-not (Test-Path $profile)) { throw "PGO profile not found: $profile" }
+
+    $clang = 'C:\Program Files\LLVM\bin\clang-cl.exe'
+    if (Test-Path $clang) {
+        [Environment]::SetEnvironmentVariable('CC_x86_64_pc_windows_msvc', $clang)
+        [Environment]::SetEnvironmentVariable('CXX_x86_64_pc_windows_msvc', $clang)
+        [Environment]::SetEnvironmentVariable('CFLAGS_x86_64_pc_windows_msvc', $cflags[$Variant])
+        [Environment]::SetEnvironmentVariable('CXXFLAGS_x86_64_pc_windows_msvc', $cflags[$Variant])
+    }
+    else {
+        Write-Warning "clang-cl not found at $clang; C/C++ will use MSVC defaults"
+    }
 
     $backup = $null
     if (Test-Path '.cargo/config.toml') { $backup = Get-Content '.cargo/config.toml' -Raw }
     try {
         $cfg = (Get-Content $configPath -Raw).Replace('__PGO_PROFILE__', $profile)
         New-Item -ItemType Directory -Force .cargo | Out-Null
-        Set-Content -Path '.cargo/config.toml' -Value $cfg -NoNewline
+        [System.IO.File]::WriteAllText((Join-Path $root '.cargo/config.toml'), $cfg, (New-Object System.Text.UTF8Encoding($false)))
 
-        cargo build --release -p larp --locked
+        # `cmd /c` keeps cargo's stderr warnings from tripping PowerShell 5.1's
+        # NativeCommandError under $ErrorActionPreference = 'Stop'.
+        cmd /c "cargo build --release -p larp --locked 2>&1"
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
 
         $out = Join-Path $root "dist/larp-$Variant.exe"
@@ -40,7 +72,7 @@ try {
     }
     finally {
         if ($null -ne $backup) {
-            Set-Content -Path '.cargo/config.toml' -Value $backup -NoNewline
+            [System.IO.File]::WriteAllText((Join-Path $root '.cargo/config.toml'), $backup, (New-Object System.Text.UTF8Encoding($false)))
         }
         else {
             Remove-Item '.cargo/config.toml' -ErrorAction SilentlyContinue
@@ -48,5 +80,6 @@ try {
     }
 }
 finally {
+    foreach ($key in $envKeys) { [Environment]::SetEnvironmentVariable($key, $savedEnv[$key]) }
     Pop-Location
 }

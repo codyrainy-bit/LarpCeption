@@ -8,11 +8,9 @@
 # `__PGO_PROFILE__` is replaced with the absolute profile path by CI and by
 # `tools/build-variant.ps1`.
 
-[env]
-CC_x86_64_pc_windows_msvc = { value = "C:/Program Files/LLVM/bin/clang-cl.exe", force = false }
-CXX_x86_64_pc_windows_msvc = { value = "C:/Program Files/LLVM/bin/clang-cl.exe", force = false }
-CFLAGS_x86_64_pc_windows_msvc = { value = "-march=znver3 -flto=thin", force = false }
-CXXFLAGS_x86_64_pc_windows_msvc = { value = "-march=znver3 -flto=thin", force = false }
+# C/C++ are compiled by tools/build-variant.ps1 with clang-cl and the same
+# ISA for local builds; CI uses MSVC `/arch:AVX2`, so it needs no specific
+# clang version.
 
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld.exe"

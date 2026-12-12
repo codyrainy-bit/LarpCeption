@@ -20,11 +20,10 @@
 # ISA; do NOT add `-O3`/`/O3` — clang-cl ignores both and the release
 # profile already selects the optimization level.
 
-[env]
-CC_x86_64_pc_windows_msvc = { value = "C:/Program Files/LLVM/bin/clang-cl.exe", force = false }
-CXX_x86_64_pc_windows_msvc = { value = "C:/Program Files/LLVM/bin/clang-cl.exe", force = false }
-CFLAGS_x86_64_pc_windows_msvc = { value = "-march=x86-64-v3 -mtune=alderlake -mgfni -mvaes -mvpclmulqdq -msha -flto=thin", force = false }
-CXXFLAGS_x86_64_pc_windows_msvc = { value = "-march=x86-64-v3 -mtune=alderlake -mgfni -mvaes -mvpclmulqdq -msha -flto=thin", force = false }
+# C/C++ (libdeflate, Opus, D3D12MemAlloc) are compiled by
+# tools/build-variant.ps1 with clang-cl and the same ISA for local builds;
+# CI uses MSVC `/arch:AVX2` (safe on 11th Gen+) so it needs no specific
+# clang version.
 
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld.exe"
