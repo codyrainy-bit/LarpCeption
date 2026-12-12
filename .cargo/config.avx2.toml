@@ -1,0 +1,31 @@
+# AVX2 ("x86-64-v3") release config with PGO.
+#
+# Used by .github/workflows/build-avx2.yml to build a `larp.exe` that runs on
+# any AVX2 CPU (Intel Haswell+, AMD Zen 1+) instead of the local Zen 4 /
+# AVX-512 build (`-C target-cpu=znver4`). The release profile in Cargo.toml
+# still applies: fat LTO + codegen-units = 1.
+#
+# `-C profile-use` needs a real path, so the PGO file is a placeholder the
+# workflow substitutes:
+#     __PGO_PROFILE__  ->  <repo>/pgo/merged.profdata
+# To build this way locally (from the repo root, PowerShell):
+#     $p = (Join-Path $PWD 'pgo/merged.profdata').Replace('\','/')
+#     (Get-Content .cargo/config.avx2.toml -Raw).Replace('__PGO_PROFILE__', $p) |
+#         Set-Content .cargo/config.toml
+#     cargo build --release -p larp --locked
+# Needs the pinned nightly toolchain (see rust-toolchain.toml) for
+# `-Zbuild-std`, and the `rust-src` component.
+
+[env]
+# MSVC's AVX2 codegen level for the C/C++ sources (libdeflate, Opus,
+# D3D12MemAlloc, ...). No clang/LLVM install is needed.
+CFLAGS_x86_64_pc_windows_msvc = "/arch:AVX2"
+CXXFLAGS_x86_64_pc_windows_msvc = "/arch:AVX2"
+
+[target.x86_64-pc-windows-msvc]
+# AVX2 / BMI2 / FMA baseline, plus PGO from the merged profile.
+rustflags = ["-C", "target-cpu=x86-64-v3", "-C", "profile-use=__PGO_PROFILE__"]
+
+[unstable]
+# Rebuild std/core/alloc for the same target-cpu instead of the prebuilt ones.
+build-std = ["std", "panic_unwind"]

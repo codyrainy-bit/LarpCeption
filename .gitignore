@@ -1,0 +1,7 @@
+/target
+**/*.rs.bk
+
+# Local (developer) build config: Zen 4 / AVX-512 with a machine-local PGO
+# path. The shareable AVX2 config is .cargo/config.avx2.toml.
+/.cargo/config.toml
+

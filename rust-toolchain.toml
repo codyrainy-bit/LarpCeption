@@ -1,0 +1,11 @@
+[toolchain]
+# Nightly, for `-Zbuild-std` (`.cargo/config.toml` `[unstable]`): the prebuilt
+# std/core/alloc ship baseline x86-64 code, so rebuilding them with
+# `target-cpu=znver4` lets the hashing/sorting/memcpy paths use Zen 4
+# instructions too. Pinned to a date so the build stays reproducible, and to
+# the same date the `pgo/merged.profdata` capture was made with (the profile
+# format has to match the rustc that reads it).
+channel = "nightly-2026-12-07"
+targets = ["x86_64-pc-windows-msvc"]
+components = ["rustfmt", "clippy", "rust-src"]
+profile = "minimal"
