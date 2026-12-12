@@ -35,7 +35,7 @@ jobs:
           - variant: intel
             config: .cargo/config.intel.toml
             asset: larp-intel.exe
-            cflags: "-march=x86-64-v3 -mtune=alderlake -mgfni -mvaes -mvpclmulqdq -msha -flto=thin"
+            cflags: "-march=x86-64-v3 -mtune=alderlake -mgfni -mvaes -mvpclmulqdq -msha -maes -mpclmul -madx -mrdrnd -mrdseed -mprfchw -mclflushopt -mxsavec -mxsaveopt -mxsaves -flto=thin"
           - variant: amd-zen3
             config: .cargo/config.znver3.toml
             asset: larp-amd-zen3.exe

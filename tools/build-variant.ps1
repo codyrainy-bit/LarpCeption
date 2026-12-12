@@ -31,7 +31,7 @@ try {
         'amd-zen4' = '.cargo/config.znver4.toml'
     }
     $cflags = @{
-        'intel'    = '-march=x86-64-v3 -mtune=alderlake -mgfni -mvaes -mvpclmulqdq -msha -flto=thin'
+        'intel'    = '-march=x86-64-v3 -mtune=alderlake -mgfni -mvaes -mvpclmulqdq -msha -maes -mpclmul -madx -mrdrnd -mrdseed -mprfchw -mclflushopt -mxsavec -mxsaveopt -mxsaves -flto=thin'
         'amd-zen3' = '-march=znver3 -flto=thin'
         'amd-zen4' = '-march=znver4 -flto=thin'
     }
