@@ -1,0 +1,39 @@
+# Intel release config with PGO — 11th Gen Rocket Lake and newer.
+#
+# Baseline is `x86-64-v3` (AVX2/FMA/BMI2) plus `+gfni,+vaes,+vpclmulqdq,+sha`,
+# all of which Rocket Lake and every later Intel (12th-15th Gen, Core Ultra,
+# Xeon Scalable) have. It is deliberately NOT `target-cpu=alderlake`:
+# alderlake enables `avxvnni, kl, movdir64b, movdiri, widekl`, which Rocket
+# Lake lacks, so a global alderlake build SIGILLs on 11th Gen.
+# `-Z tune-cpu=alderlake` only changes scheduling/alignment for modern Intel
+# and emits no new ISA.
+#
+# AVX-512 is never enabled here: it stays in `#[target_feature(enable =
+# "avx512f")]` functions that are reached only through
+# `is_x86_feature_detected!("avx512f")`. So 11th Gen / Xeon take the AVX-512
+# paths at runtime, while 12th-15th Gen consumer CPUs cleanly run AVX2.
+#
+# `__PGO_PROFILE__` is replaced with the absolute profile path by CI and by
+# `tools/build-variant.ps1`.
+#
+# C/C++ (libdeflate, Opus, D3D12MemAlloc) go through clang-cl with the same
+# ISA; do NOT add `-O3`/`/O3` — clang-cl ignores both and the release
+# profile already selects the optimization level.
+
+[env]
+CC_x86_64_pc_windows_msvc = { value = "C:/Program Files/LLVM/bin/clang-cl.exe", force = false }
+CXX_x86_64_pc_windows_msvc = { value = "C:/Program Files/LLVM/bin/clang-cl.exe", force = false }
+CFLAGS_x86_64_pc_windows_msvc = { value = "-march=x86-64-v3 -mtune=alderlake -mgfni -mvaes -mvpclmulqdq -msha -flto=thin", force = false }
+CXXFLAGS_x86_64_pc_windows_msvc = { value = "-march=x86-64-v3 -mtune=alderlake -mgfni -mvaes -mvpclmulqdq -msha -flto=thin", force = false }
+
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"
+rustflags = [
+    "-C", "target-cpu=x86-64-v3",
+    "-Z", "tune-cpu=alderlake",
+    "-C", "target-feature=+gfni,+vaes,+vpclmulqdq,+sha",
+    "-C", "profile-use=__PGO_PROFILE__",
+]
+
+[unstable]
+build-std = ["std", "panic_unwind"]

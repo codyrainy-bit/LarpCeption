@@ -1,11 +1,15 @@
-name: Build (Windows AVX2 + PGO)
+name: Build (Windows release variants)
 
-# Builds a portable AVX2 `larp.exe` (runs on Intel Haswell+ / AMD Zen 1+),
-# with the repo's fat-LTO release profile and PGO from pgo/merged.profdata.
-# The local (developer) build is Zen 4 / AVX-512; this is the shareable one.
+# Builds three fat-LTO + PGO `larp.exe`s from the repo's release profile:
+#   - intel     : x86-64-v3 + gfni/vaes/vpclmulqdq/sha, tuned for Alder Lake
+#                 (runs on 11th Gen Rocket Lake through Core Ultra / Xeon;
+#                 AVX-512 is runtime-dispatched, so 12th-15th Gen use AVX2)
+#   - amd-zen3  : target-cpu=znver3 (Zen 3, no AVX-512)
+#   - amd-zen4  : target-cpu=znver4 (Zen 4 / Z1 Extreme / Ryzen 7000+)
 #
-# - Every run uploads `larp-avx2-win64` (larp.exe + shader-replace).
-# - Pushing a tag like `v2-avx2` also attaches larp.exe to a GitHub Release.
+# - Every run uploads `larp-<variant>-win64` (larp.exe + shader-replace).
+# - Pushing a tag like `v2-avx2` also attaches `larp-<variant>.exe` to the
+#   GitHub Release.
 
 on:
   workflow_dispatch:
@@ -17,9 +21,22 @@ permissions:
   contents: write
 
 jobs:
-  build-avx2:
-    name: larp.exe (AVX2, fat LTO, PGO)
+  build:
+    name: larp.exe (${{ matrix.variant }}, fat LTO, PGO)
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: intel
+            config: .cargo/config.intel.toml
+            asset: larp-intel.exe
+          - variant: amd-zen3
+            config: .cargo/config.znver3.toml
+            asset: larp-amd-zen3.exe
+          - variant: amd-zen4
+            config: .cargo/config.znver4.toml
+            asset: larp-amd-zen4.exe
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -31,12 +48,22 @@ jobs:
           targets: x86_64-pc-windows-msvc
           components: rust-src
 
-      - name: Configure AVX2 + PGO build
+      - name: Ensure clang-cl (for the C/C++ dependencies)
+        shell: pwsh
+        run: |
+          $clang = 'C:\Program Files\LLVM\bin\clang-cl.exe'
+          if (-not (Test-Path $clang)) {
+            choco install llvm -y --no-progress
+          }
+          if (-not (Test-Path $clang)) { throw "clang-cl not found: $clang" }
+          & $clang --version | Select-Object -First 1
+
+      - name: Configure ${{ matrix.variant }} + PGO build
         shell: pwsh
         run: |
           $profile = (Join-Path $PWD 'pgo/merged.profdata').Replace('\', '/')
           if (-not (Test-Path $profile)) { throw "PGO profile not found: $profile" }
-          $cfg = (Get-Content .cargo/config.avx2.toml -Raw).Replace('__PGO_PROFILE__', $profile)
+          $cfg = (Get-Content '${{ matrix.config }}' -Raw).Replace('__PGO_PROFILE__', $profile)
           New-Item -ItemType Directory -Force .cargo | Out-Null
           Set-Content -Path .cargo/config.toml -Value $cfg -NoNewline
           Write-Host "--- .cargo/config.toml ---"
@@ -53,15 +80,22 @@ jobs:
         shell: pwsh
         run: |
           $f = Get-Item target/release/larp.exe
+          "variant = ${{ matrix.variant }}"
           "size = $($f.Length) bytes"
           "sha256 = $((Get-FileHash $f.FullName -Algorithm SHA256).Hash)"
+
+      - name: Stage named binary
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/larp.exe "dist/${{ matrix.asset }}" -Force
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: larp-avx2-win64
+          name: larp-${{ matrix.variant }}-win64
           path: |
-            target/release/larp.exe
+            dist/${{ matrix.asset }}
             target/shader-replace/**
           if-no-files-found: error
           retention-days: 30
@@ -70,5 +104,5 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: target/release/larp.exe
+          files: dist/${{ matrix.asset }}
           generate_release_notes: true

@@ -1,0 +1,25 @@
+# AMD Zen 3 release config with PGO.
+#
+# `target-cpu=znver3` already selects Zen 3's ISA and scheduling: AVX2/FMA,
+# plus AES/VAES/VPCLMULQDQ/SHA/GFNI (Zen 3 has them), and NO AVX-512 (Zen 3
+# does not), so the runtime AVX-512 `#[target_feature]` paths are compiled
+# but never taken on this CPU.
+#
+# `__PGO_PROFILE__` is replaced with the absolute profile path by CI and by
+# `tools/build-variant.ps1`.
+
+[env]
+CC_x86_64_pc_windows_msvc = { value = "C:/Program Files/LLVM/bin/clang-cl.exe", force = false }
+CXX_x86_64_pc_windows_msvc = { value = "C:/Program Files/LLVM/bin/clang-cl.exe", force = false }
+CFLAGS_x86_64_pc_windows_msvc = { value = "-march=znver3 -flto=thin", force = false }
+CXXFLAGS_x86_64_pc_windows_msvc = { value = "-march=znver3 -flto=thin", force = false }
+
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"
+rustflags = [
+    "-C", "target-cpu=znver3",
+    "-C", "profile-use=__PGO_PROFILE__",
+]
+
+[unstable]
+build-std = ["std", "panic_unwind"]
