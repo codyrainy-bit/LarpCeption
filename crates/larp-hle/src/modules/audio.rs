@@ -1274,8 +1274,7 @@ fn voice_log(xma: &Xma) {
     }
 }
 
-/// Whether the sound threads go into Windows' class for sound threads
-/// (`LARP_SOUND_THREADS=0`: no, every thread at the priority it had).
+/// How much help the sound threads get (`LARP_SOUND_THREADS`).
 ///
 /// On the console the sound hardware and a core of its own keep the mixer on
 /// time. Here the title's mixer, what paces it and our XMA decoder are a few
@@ -1285,10 +1284,45 @@ fn voice_log(xma: &Xma) {
 /// Windows its sound late, and the output stops and starts every few
 /// milliseconds: a fast, rough stutter. Measured on an i5-9600K at 17 frames
 /// a second: 130 to 190 holes of 10 ms in 10 s of the title's own output at
-/// normal priority, 6 to 22 in this class.
+/// normal priority, 6 to 22 in Windows' sound class.
+///
+/// That class ([`SoundHelp::ProAudio`]) fixes the stutter but puts the threads
+/// above every thread of the game, and asks Windows to reserve a slice of CPU
+/// for them; on a CPU that is already saturated that reservation is taken from
+/// the render threads and costs frames. [`SoundHelp::Highest`] and
+/// [`SoundHelp::TimeCritical`] do the threading fix without MMCSS: they raise
+/// the same threads to an ordinary priority, so they stop losing to the
+/// title's own high-priority threads but never preempt them from above.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SoundHelp {
+    /// `LARP_SOUND_THREADS=0`: leave every thread at the priority it had.
+    None,
+    /// `LARP_SOUND_THREADS=1`: Windows' "Pro Audio" class.
+    ProAudio,
+    /// `LARP_SOUND_THREADS=2` (default): `THREAD_PRIORITY_HIGHEST`, no MMCSS.
+    Highest,
+    /// `LARP_SOUND_THREADS=3`: `THREAD_PRIORITY_TIME_CRITICAL`, no MMCSS.
+    TimeCritical,
+}
+
+/// The help `LARP_SOUND_THREADS` names. The default is
+/// [`SoundHelp::Highest`] — the offload already runs the decode and DSP work
+/// off the title's audio thread, so the ordinary-priority raise is enough, and
+/// unlike the "Pro Audio" class it does not cost frames on a busy CPU. Set `1`
+/// for the class, `2`/`3` for the raise, `0` for nothing.
+pub(crate) fn sound_help() -> SoundHelp {
+    static MODE: OnceLock<SoundHelp> = OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("LARP_SOUND_THREADS").as_deref().map(str::trim) {
+        Ok("0") => SoundHelp::None,
+        Ok("1") => SoundHelp::ProAudio,
+        Ok("3") => SoundHelp::TimeCritical,
+        _ => SoundHelp::Highest,
+    })
+}
+
+/// Whether the sound threads are helped at all.
 pub(crate) fn sound_threads() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_SOUND_THREADS").map_or(true, |v| v.trim() != "0"))
+    sound_help() != SoundHelp::None
 }
 
 /// A thread's place in Windows' class for sound threads, and the pacer place
@@ -1338,22 +1372,77 @@ fn leave_sound_class(handle: usize) {
 /// Puts the calling thread in Windows' class for sound threads ("Pro
 /// Audio", which runs above every thread of a game); None if Windows
 /// refused.
-pub(crate) fn sound_class() -> Option<SoundClass> {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
-        let name: Vec<u16> = "Pro Audio\0".encode_utf16().collect();
-        let mut index = 0u32;
-        // SAFETY: a null-terminated name and an output for the task index.
-        let handle = unsafe { AvSetMmThreadCharacteristicsW(name.as_ptr(), &mut index) };
-        (!handle.is_null()).then(|| SoundClass {
-            handle: handle as usize,
-            revert: leave_sound_class,
-            place: None,
-        })
+#[cfg(windows)]
+fn pro_audio_class() -> Option<SoundClass> {
+    use windows_sys::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
+    let name: Vec<u16> = "Pro Audio\0".encode_utf16().collect();
+    let mut index = 0u32;
+    // SAFETY: a null-terminated name and an output for the task index.
+    let handle = unsafe { AvSetMmThreadCharacteristicsW(name.as_ptr(), &mut index) };
+    (!handle.is_null()).then(|| SoundClass {
+        handle: handle as usize,
+        revert: leave_sound_class,
+        place: None,
+    })
+}
+
+/// Raises the calling thread to `THREAD_PRIORITY_HIGHEST` (or
+/// `THREAD_PRIORITY_TIME_CRITICAL` with `time_critical`), without MMCSS: it
+/// stops the thread losing its turn to the title's own threads but never runs
+/// above them or asks Windows to reserve CPU for it. None if the level
+/// already holds or Windows refused.
+#[cfg(windows)]
+fn priority_class(time_critical: bool) -> Option<SoundClass> {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+        THREAD_PRIORITY_TIME_CRITICAL,
+    };
+    let level = if time_critical {
+        THREAD_PRIORITY_TIME_CRITICAL
+    } else {
+        THREAD_PRIORITY_HIGHEST
+    };
+    let thread = unsafe { GetCurrentThread() };
+    let was = unsafe { GetThreadPriority(thread) };
+    // `THREAD_PRIORITY_ERROR_RETURN` (0x7FFF_FFFF) is what a failed call gives.
+    if was == i32::MAX || was == level {
+        return None;
     }
-    #[cfg(not(windows))]
+    if unsafe { SetThreadPriority(thread, level) } == 0 {
+        return None;
+    }
+    Some(SoundClass {
+        handle: was as usize,
+        revert: restore_thread_priority,
+        place: None,
+    })
+}
+
+#[cfg(windows)]
+fn restore_thread_priority(was: usize) {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+    // SAFETY: this thread's own priority.
+    unsafe { SetThreadPriority(GetCurrentThread(), was as i32) };
+}
+
+#[cfg(not(windows))]
+fn pro_audio_class() -> Option<SoundClass> {
     None
+}
+
+#[cfg(not(windows))]
+fn priority_class(_time_critical: bool) -> Option<SoundClass> {
+    None
+}
+
+/// Helps the calling thread for the sound work [`sound_help`] asks for.
+pub(crate) fn sound_class() -> Option<SoundClass> {
+    match sound_help() {
+        SoundHelp::None => None,
+        SoundHelp::ProAudio => pro_audio_class(),
+        SoundHelp::Highest => priority_class(false),
+        SoundHelp::TimeCritical => priority_class(true),
+    }
 }
 
 thread_local! {
@@ -1437,8 +1526,10 @@ fn wake_decoder_slot(slot: u32) {
             .ok()
             .and_then(|v| v.trim().parse::<i32>().ok());
         let priority = asked.map_or(1, |p| p.clamp(-2, 2));
-        // Not asked for: Windows' class for sound threads (`sound_threads`).
-        let classed = asked.is_none() && sound_threads();
+        // Not asked for and in Pro Audio mode: Windows' class for the sound
+        // threads. The priority modes leave the decoder at `priority`; the
+        // class already runs above it.
+        let classed = asked.is_none() && sound_help() == SoundHelp::ProAudio;
         let wanted = std::env::var("LARP_XMA_WORKERS")
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok())

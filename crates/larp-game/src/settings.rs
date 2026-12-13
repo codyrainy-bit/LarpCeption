@@ -33,6 +33,10 @@ pub enum Target {
     /// The driver's low latency mode (`larp_gpu::reflex`): 0 off, 1 on,
     /// 2 on with boost.
     Reflex,
+    /// NVIDIA Reflex 2 Frame Warp (`larp_gpu::skodar` `set_reflex2`): 0 off,
+    /// 1 on. Needs `bin\reflex2\sl.latewarp.dll` (or `bin\streamline\`) and
+    /// Skodar frame generation; only then does it do anything.
+    Reflex2,
     /// What answers the title's upscaler (`larp_gpu::dlss`): 0 the
     /// title's own, 1 DLSS, 2 FSR.
     Upscaler,
@@ -80,6 +84,7 @@ impl Target {
             Target::HudPlacement => Some("centered"),
             Target::HudScale => Some("100%"),
             Target::Reflex => Some("on"),
+            Target::Reflex2 => Some("off"),
             Target::FrameGeneration => Some("off"),
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
             Target::TextureDetail => Some("full"),
@@ -96,6 +101,7 @@ impl Target {
             Target::Field { .. } | Target::OutputSize { .. } => true,
             Target::UpscalerScale
             | Target::Reflex
+            | Target::Reflex2
             | Target::Upscaler
             | Target::Sharpening
             | Target::HudPlacement
@@ -388,9 +394,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generator",
         page: Page::Picture,
         label: "Frame generator",
-        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation, AMD FSR's, MVFG, the layer's own (any card, up to 6x), or DittoSR's (its ini's frame_gen=1). Each works with each upscaler.",
+        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation, AMD FSR's, MVFG, the layer's own (any card, up to 6x), or DittoSR's (its ini's frame_gen=1), or Skodar (NVIDIA DLSS frame generation through Streamline, whose swap chain shows and paces the frames; RTX 40 and 50, Streamline's files in the streamline folder beside larp.exe; a change to or from it takes effect at the next start). Each works with each upscaler.",
         target: Target::FrameGenerator,
-        choices: &[c("dlss", 1.0), c("fsr", 2.0), c("mvfg", 3.0), c("ditto", 4.0)],
+        choices: &[c("dlss", 1.0), c("fsr", 2.0), c("mvfg", 3.0), c("ditto", 4.0), c("skodar", 5.0)],
         when: When::Now,
         env: Some("LARP_FRAME_GENERATOR"),
     },
@@ -403,6 +409,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("off", 0.0), c("on", 1.0), c("boost", 2.0)],
         when: When::Now,
         env: Some("LARP_REFLEX"),
+    },
+    Setting {
+        key: "reflex2",
+        page: Page::Picture,
+        label: "Reflex 2 Frame Warp",
+        about: "NVIDIA's Frame Warp: the driver, at the last moment before the screen, nudges the ready picture by how far the camera turned since you moved, cutting the wait the pad's turn has to show. Needs Skodar as the frame generator and sl.latewarp.dll in the reflex2 folder beside larp.exe (Streamline 2.12); off, or without them, Reflex stays as the row above. A change takes effect at the next frame.",
+        target: Target::Reflex2,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Now,
+        env: Some("LARP_REFLEX2"),
     },
     Setting {
         key: "texture_detail",

@@ -73,10 +73,15 @@ macro_rules! once {
 /// Whether DLSS frame generation goes through Streamline: only with
 /// `LARP_FG_BACKEND=streamline` (or `sl`), or when `larp run` picked it for
 /// MFG Unlocker ([`prefer`]). Else larp's own NGX path, on Windows and
-/// under Wine alike.
+/// under Wine alike. Off while Skodar is the frame generator
+/// ([`crate::skodar`] loads Streamline itself, and only one of them may).
 pub fn backend_streamline() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
+        if crate::dlssfg::skodar_asked() {
+            tracing::info!("frame generation: Skodar is the frame generator; the Streamline backend (fg_backend) stays off");
+            return false;
+        }
         let on = std::env::var("LARP_FG_BACKEND")
             .ok()
             .map(|v| v.trim().to_ascii_lowercase())
@@ -453,7 +458,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
 }
 
 /// The interposer is NVIDIA's, by its Authenticode signature.
-fn verify_signature(path: &Path) -> Result<(), String> {
+pub(crate) fn verify_signature(path: &Path) -> Result<(), String> {
     use windows_sys::Win32::Security::WinTrust::*;
     let file = wide(path);
     let mut info = WINTRUST_FILE_INFO {
