@@ -1084,18 +1084,41 @@ fn queue_pick(key: &str, pick: Pick) -> bool {
 /// This is the manual toggle done for the player: the sun-shadow tile balance
 /// is computed once, and when it runs before the world has settled it lands
 /// skewed, so every later frame pays for it (the frame rate a menu toggle
-/// wins back and keeps is this pass re-run). Unset: one cached read and out.
+/// wins back and keeps is this pass re-run). **On by default**, 40 seconds
+/// after entering the world; `LARP_SHADOW_RESET_ONCE=0` (or `off`) disables it.
 pub fn shadow_reset_tick() {
     use std::sync::OnceLock;
     use std::time::{Duration, Instant};
 
-    /// The seconds asked for, read once; unset or a bad value turns it off.
+    /// The seconds asked for, read once. **On by default** ([`AFTER`]): unset
+    /// means the default; `0`, `off`, `false`, `no` or an empty value turn it
+    /// off; anything else is the number of seconds.
     fn after() -> Option<f64> {
+        /// Seconds after entering the world, when the variable is unset.
+        const AFTER: f64 = 40.0;
         static SECS: OnceLock<Option<f64>> = OnceLock::new();
-        *SECS.get_or_init(|| {
-            let value = std::env::var("LARP_SHADOW_RESET_ONCE").ok()?;
-            let secs: f64 = value.trim().parse().ok()?;
-            (secs > 0.0).then_some(secs)
+        *SECS.get_or_init(|| match std::env::var("LARP_SHADOW_RESET_ONCE") {
+            Ok(value) => {
+                let text = value.trim();
+                if matches!(
+                    text.to_ascii_lowercase().as_str(),
+                    "" | "0" | "off" | "false" | "no"
+                ) {
+                    None
+                } else {
+                    match text.parse::<f64>() {
+                        Ok(secs) if secs > 0.0 => Some(secs),
+                        _ => {
+                            tracing::warn!(
+                                value = %text,
+                                "LARP_SHADOW_RESET_ONCE: not a number of seconds; using {AFTER}"
+                            );
+                            Some(AFTER)
+                        }
+                    }
+                }
+            }
+            Err(_) => Some(AFTER),
         })
     }
 
