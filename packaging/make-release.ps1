@@ -28,7 +28,7 @@ if (-not (Test-Path (Join-Path $Payload 'bin\larp.exe'))) {
 }
 
 foreach ($v in $Variants) {
-    Write-Host "== $v: build =="
+    Write-Host "== ${v}: build =="
     & (Join-Path $root 'tools\build-variant.ps1') -Variant $v
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $root "dist\larp-$v.exe"))) {
         throw "build-variant $v produced no dist\larp-$v.exe"
@@ -36,10 +36,13 @@ foreach ($v in $Variants) {
 
     if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
     New-Item -ItemType Directory -Force $stage | Out-Null
-    Get-ChildItem $Payload -Force | Where-Object { $_.Name -ne 'logs' } |
+    Get-ChildItem $Payload -Force | Where-Object { $_.Name -ne 'logs' -and $_.Name -ne 'data' -and $_.Name -notlike 'cache-*' } |
         ForEach-Object { Copy-Item $_.FullName (Join-Path $stage $_.Name) -Recurse -Force }
     Get-ChildItem (Join-Path $stage 'bin') -Directory |
         Where-Object { $_.Name -match $skip } | Remove-Item -Recurse -Force
+    # Leftover test binaries from the developer's folder (never shipped).
+    Get-ChildItem (Join-Path $stage 'bin') -File |
+        Where-Object { $_.Name -match '^larp-(old|noaudio)\.exe$' } | Remove-Item -Force
     Copy-Item (Join-Path $root "dist\larp-$v.exe") (Join-Path $stage 'bin\larp.exe') -Force
     Get-ChildItem $here -Filter 'Play-*.bat' | ForEach-Object { Copy-Item $_.FullName $stage -Force }
 
@@ -47,7 +50,7 @@ foreach ($v in $Variants) {
     if (Test-Path $zip) { Remove-Item $zip -Force }
     [System.IO.Compression.ZipFile]::CreateFromDirectory(
         $stage, $zip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
-    Write-Host ("== $v: wrote " + $zip + " (" + (Get-Item $zip).Length + " bytes) ==")
+    Write-Host ("== ${v}: wrote " + $zip + " (" + (Get-Item $zip).Length + " bytes) ==")
 }
 
 Remove-Item $stage -Recurse -Force
