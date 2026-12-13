@@ -1067,6 +1067,12 @@ fn queue_pick(key: &str, pick: Pick) -> bool {
 /// title's first in-world tick, ask its settings manager for a sun-shadow
 /// quality change and put the value back a couple of seconds later.
 ///
+/// This is the player's own toggle, done for them. The value is put back as
+/// the title's own **number** for the field (`Opt::title`), never as "stop
+/// overriding" - a report of medium -> low -> medium keeping the gain is what
+/// showed the gain is the frame reset, not the lower quality, so the reset
+/// has to be taken while the value ends where it started.
+///
 /// The field (`directional_shadow_quality`, +0x4A0 of the settings block) is
 /// in the title's restart list (`larp_game::settings::When::Reset`), so the
 /// change runs the title's **frame reset** - the 48 callbacks that make the
@@ -1124,15 +1130,23 @@ pub fn shadow_reset_tick() {
                 let mut guard = state();
                 let Some(s) = guard.as_mut() else { return };
                 let Some(o) = option(s, KEY) else { return };
-                let original = o.running.or(o.wanted);
-                let next = Some((original.unwrap_or(0) + 1) % o.def.choices.len());
+                // The title's own number for the field (`Opt::title`, read at
+                // its first apply): the value that must come back. Without it
+                // nothing is changed at all - a run must never be left on a
+                // value the player did not choose (the bug the first version
+                // had: "stop overriding" is not "write the old number back").
+                let Some(original) = o.title.map(|v| (v.max(0.0) as usize).min(o.def.choices.len() - 1))
+                else {
+                    return;
+                };
+                let next = if original == 0 { 1 } else { 0 };
                 (original, next)
             };
-            run.original = original;
+            run.original = Some(original);
             run.phase = 1;
             run.at = Some(now);
             drop(run);
-            queue_pick(KEY, next);
+            queue_pick(KEY, Some(next));
         }
         // The frame reset has run: put the player's own value back, once.
         1 if at.elapsed() >= HOLD => {
