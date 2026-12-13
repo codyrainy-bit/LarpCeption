@@ -28,6 +28,38 @@ fn value_on(name: &str, value: Option<&OsStr>) -> bool {
     }
 }
 
+/// Match a trimmed, case-insensitive word without warning. Use this when other
+/// values are meaningful to the caller (for example, a path with a `0` sentinel).
+pub fn match_word<'a>(value: &str, words: &[&'a str]) -> Option<&'a str> {
+    let said = value.trim();
+    if said.is_empty() {
+        return None;
+    }
+    words
+        .iter()
+        .copied()
+        .find(|word| word.eq_ignore_ascii_case(said))
+}
+
+/// Read a word variable from a value already read, as [`on`] does; `name` is
+/// only for the warning. The value is matched against `words` (trimmed, case
+/// ignored, and padding ignored); unset or empty is `None`, and any other
+/// spelling warns and is `None`. For a reader that keeps its own value parser.
+pub fn word_in<'a>(name: &str, value: Option<&OsStr>, words: &[&'a str]) -> Option<&'a str> {
+    let raw = value?;
+    let lossy = raw.to_string_lossy();
+    let said = lossy.trim();
+    if said.is_empty() {
+        return None;
+    }
+    let found = match_word(said, words);
+    if found.is_none() {
+        let list = words.join(", ");
+        tracing::warn!("{name}: {raw:?} is none of {list}; ignored");
+    }
+    found
+}
+
 /// What a switch's raw value says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Said<'a> {
@@ -51,7 +83,7 @@ fn said(value: Option<&OsStr>) -> Said<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Said, said, value_on};
+    use super::{Said, said, value_on, word_in};
     use std::ffi::OsStr;
 
     fn said_str(value: &str) -> Said<'_> {
@@ -102,5 +134,19 @@ mod tests {
         assert!(!on(Some("")), "empty");
         assert!(on(Some("1")), "\"1\"");
         assert!(on(Some("garbage")), "an unknown word reads as on");
+    }
+
+    #[test]
+    fn word_in_matches_trimmed_case_insensitively_and_pads() {
+        let words = ["0", "off", "1", "on", "ab"];
+        let word = |v: Option<&str>| word_in("LARP_TEST", v.map(OsStr::new), &words);
+        assert_eq!(word(None), None, "unset");
+        for value in ["", " ", "\r\n"] {
+            assert_eq!(word(Some(value)), None, "{value:?} reads as unset");
+        }
+        assert_eq!(word(Some(" 1 ")), Some("1"));
+        assert_eq!(word(Some("ON")), Some("on"));
+        assert_eq!(word(Some("AB\r\n")), Some("ab"));
+        assert_eq!(word(Some("yes")), None, "a word not in the list");
     }
 }
