@@ -13,7 +13,7 @@
 #   4. writes dist\LarpCeption-<variant>.zip.
 param(
     [Parameter(Mandatory = $true)][string]$Payload,
-    [string[]]$Variants = @('amd-zen4', 'amd-zen3', 'intel', 'avx2')
+    [string[]]$Variants = @('amd-zen5', 'amd-zen4', 'amd-zen3', 'intel', 'avx2')
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem

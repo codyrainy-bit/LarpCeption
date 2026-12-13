@@ -1,0 +1,23 @@
+# AMD Zen 5 (Ryzen 9000 / Strix Point class) release config with PGO.
+#
+# `target-cpu=znver5` selects Zen 5's ISA and scheduling: AVX-512 (full
+# 512-bit datapath on Zen 5), plus AES/VAES/VPCLMULQDQ/SHA/GFNI and the
+# baseline AVX2/FMA set. This binary requires a Zen 5 CPU; use amd-zen4 for
+# Zen 4 and avx2 for everything else.
+#
+# `__PGO_PROFILE__` is replaced with the absolute profile path by CI and by
+# `tools/build-variant.ps1`.
+
+# C/C++ are compiled by tools/build-variant.ps1 with clang-cl and the same
+# ISA for local builds; CI uses MSVC `/arch:AVX2`, so it needs no specific
+# clang version.
+
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"
+rustflags = [
+    "-C", "target-cpu=znver5",
+    "-C", "profile-use=__PGO_PROFILE__",
+]
+
+[unstable]
+build-std = ["std", "panic_unwind"]

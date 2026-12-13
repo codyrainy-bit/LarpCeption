@@ -5,3 +5,9 @@
 # path. The shareable AVX2 config is .cargo/config.avx2.toml.
 /.cargo/config.toml
 
+# Local release/build output and scratch logs
+/dist
+build-reset.log
+check-reset.log
+check-reset2.log
+
