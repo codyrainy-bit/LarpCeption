@@ -299,6 +299,12 @@ pub(crate) fn card_hash_bytes(size: u64) -> u64 {
     (size / PIECE as u64 + 2) * 16
 }
 
+/// `LARP_UMA_SINGLE_COPY=1`: opt-in single-copy shadow buffers on UMA hosts.
+fn uma_single_copy() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch::on("LARP_UMA_SINGLE_COPY"))
+}
+
 /// A buffer of `size` bytes in the card's memory for a title buffer's
 /// copy, if the copy is to be there: the size is at least [`CARD_LEAST`]
 /// and below 1 GiB (the compare counts in 32 bits), and the
@@ -309,6 +315,15 @@ fn card_for(size: u64) -> Option<ID3D12Resource> {
         return None;
     }
     let host = host()?;
+    // A UMA host's "card" memory is the title's own: a second copy is pure
+    // waste, so the shadow copy stays where it is (`LARP_UMA_SINGLE_COPY=1`).
+    if uma_single_copy() && host.is_uma() {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            tracing::info!("host copy: single-copy UMA mode active (LARP_UMA_SINGLE_COPY=1)");
+        });
+        return None;
+    }
     if !host.card_ready() {
         return None;
     }

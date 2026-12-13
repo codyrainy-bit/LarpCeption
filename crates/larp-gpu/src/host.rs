@@ -71,6 +71,10 @@ thread_local! {
 
 pub(crate) struct Host {
     pub(crate) dynamic_depth_bias: bool,
+    /// Whether the host device reports a Unified Memory Architecture (APU /
+    /// integrated GPU): the device's architecture, with `LARP_UMA=1`/`=0`
+    /// over it. `None` when the device does not answer ([`Host::is_uma`]).
+    pub(crate) uma: Option<bool>,
     pub(crate) device: ID3D12Device,
     /// The host queues, by `crate::queues::GRAPHICS` and `COMPUTE`.
     queues: [ID3D12CommandQueue; 2],
@@ -2376,8 +2380,10 @@ fn create() -> windows::core::Result<Host> {
                 .ok()
                 .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"));
         tracing::info!(dynamic_depth_bias, "host device: D3D12 device made");
+        let uma = host_uma(&device);
         Ok(Host {
             dynamic_depth_bias,
+            uma,
             device,
             queues: [queue, compute],
             graphics_queue_lock: Mutex::new(()),
@@ -2409,6 +2415,55 @@ fn create() -> windows::core::Result<Host> {
 /// enhanced barriers (`#852`), so hybrid-GPU laptops do not stall on an iGPU
 /// that lacks `D3D12_OPTIONS12.EnhancedBarriersSupported`. Falls back to the
 /// default adapter if `IDXGIFactory6` enumeration yields none.
+impl Host {
+    /// Whether the host device reports a Unified Memory Architecture (APU /
+    /// integrated GPU). An unknown architecture reads as no: a discrete
+    /// card's rule, so nothing that needs UMA turns on by guess.
+    pub(crate) fn is_uma(&self) -> bool {
+        self.uma.unwrap_or(false)
+    }
+}
+
+/// Whether the host device is a UMA (APU / integrated) part: `LARP_UMA=1` or
+/// `=0` when given, else the device's own architecture answer
+/// (`D3D12_FEATURE_ARCHITECTURE1`, else `D3D12_FEATURE_ARCHITECTURE`), and
+/// `None` when it does not answer.
+fn host_uma(device: &ID3D12Device) -> Option<bool> {
+    let mut uma = None;
+    let mut arch1 = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
+    // SAFETY: the query writes the structure of its exact size.
+    if unsafe {
+        device.CheckFeatureSupport(
+            D3D12_FEATURE_ARCHITECTURE1,
+            (&raw mut arch1).cast(),
+            size_of_val(&arch1) as u32,
+        )
+    }
+    .is_ok()
+    {
+        uma = Some(arch1.UMA.as_bool());
+    } else {
+        let mut arch = D3D12_FEATURE_DATA_ARCHITECTURE::default();
+        // SAFETY: as above, for the older structure.
+        if unsafe {
+            device.CheckFeatureSupport(
+                D3D12_FEATURE_ARCHITECTURE,
+                (&raw mut arch).cast(),
+                size_of_val(&arch) as u32,
+            )
+        }
+        .is_ok()
+        {
+            uma = Some(arch.UMA.as_bool());
+        }
+    }
+    if let Some(asked) = larp_core::switch::asked("LARP_UMA") {
+        uma = Some(asked);
+    }
+    tracing::info!(?uma, "host device: unified memory (LARP_UMA)");
+    uma
+}
+
 unsafe fn create_host_device() -> windows::core::Result<(ID3D12Device, bool)> {
     let mut last_err: Option<windows::core::Error> = None;
     if let Ok(factory) = unsafe { CreateDXGIFactory2::<IDXGIFactory6>(DXGI_CREATE_FACTORY_FLAGS(0)) } {

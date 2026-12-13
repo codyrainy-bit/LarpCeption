@@ -60,6 +60,34 @@ pub fn word_in<'a>(name: &str, value: Option<&OsStr>, words: &[&'a str]) -> Opti
     found
 }
 
+/// Read an opt-in switch that also has a meaningful "off": the three states
+/// an unset/mismatched value leaves to the caller (`None`) and the on/off
+/// words turn into `Some(true)`/`Some(false)`.
+pub fn asked(name: &str) -> Option<bool> {
+    asked_in(name, std::env::var_os(name).as_deref())
+}
+
+/// [`asked`] of a value already read; `name` is only for the warning. An
+/// empty value (or whitespace) reads as unset, so `set LARP_X=` keeps the
+/// caller's own rule rather than forcing one.
+pub fn asked_in(name: &str, value: Option<&OsStr>) -> Option<bool> {
+    if value
+        .and_then(OsStr::to_str)
+        .is_some_and(|v| v.trim().is_empty())
+    {
+        return None;
+    }
+    match said(value) {
+        Said::Unset => None,
+        Said::Off => Some(false),
+        Said::On => Some(true),
+        Said::Unknown(value) => {
+            tracing::warn!("{name}: {value:?} is not a switch word, its default is kept; use 1 or 0");
+            None
+        }
+    }
+}
+
 /// What a switch's raw value says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Said<'a> {
@@ -83,7 +111,7 @@ fn said(value: Option<&OsStr>) -> Said<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Said, said, value_on, word_in};
+    use super::{Said, said, value_on, word_in, asked_in};
     use std::ffi::OsStr;
 
     fn said_str(value: &str) -> Said<'_> {
@@ -148,5 +176,17 @@ mod tests {
         assert_eq!(word(Some("ON")), Some("on"));
         assert_eq!(word(Some("AB\r\n")), Some("ab"));
         assert_eq!(word(Some("yes")), None, "a word not in the list");
+    }
+
+    #[test]
+    fn asked_keeps_the_callers_rule_for_unset_and_unknown() {
+        let asked = |v: Option<&str>| asked_in("LARP_TEST", v.map(OsStr::new));
+        assert_eq!(asked(None), None, "unset");
+        assert_eq!(asked(Some("  ")), None, "empty keeps the caller's rule");
+        assert_eq!(asked(Some("1")), Some(true));
+        assert_eq!(asked(Some(" on ")), Some(true));
+        assert_eq!(asked(Some("0")), Some(false));
+        assert_eq!(asked(Some("off")), Some(false));
+        assert_eq!(asked(Some("perhaps")), None, "unknown keeps the caller's rule");
     }
 }
