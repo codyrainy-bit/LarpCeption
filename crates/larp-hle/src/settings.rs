@@ -1043,6 +1043,108 @@ pub unsafe fn asking(manager: usize) {
     drop(copy);
 }
 
+/// The option of ours for `key`, if the run has it.
+fn option<'a>(state: &'a mut State, key: &str) -> Option<&'a mut Opt> {
+    state.opts.iter_mut().find(|o| o.def.key == key)
+}
+
+/// Queues `pick` for `key`'s option: the route a menu change takes
+/// ([`asking`] gives it to the title's manager at its next update).
+fn queue_pick(key: &str, pick: Pick) -> bool {
+    let mut guard = state();
+    let Some(s) = guard.as_mut() else { return false };
+    match option(s, key) {
+        Some(o) => {
+            o.queued = Some(pick);
+            QUEUED.store(true, Ordering::Release);
+            true
+        }
+        None => false,
+    }
+}
+
+/// `LARP_SHADOW_RESET_ONCE=<seconds>`: once, that many seconds after the
+/// title's first in-world tick, ask its settings manager for a sun-shadow
+/// quality change and put the value back a couple of seconds later.
+///
+/// The field (`directional_shadow_quality`, +0x4A0 of the settings block) is
+/// in the title's restart list (`larp_game::settings::When::Reset`), so the
+/// change runs the title's **frame reset** - the 48 callbacks that make the
+/// targets, pools and passes again from the current settings - which is
+/// exactly what a player does by hand in the menu, and which re-runs the
+/// sun-shadow tile setup now that the world has loaded. The value it finishes
+/// on is the one the run started with.
+///
+/// This is the manual toggle done for the player: the sun-shadow tile balance
+/// is computed once, and when it runs before the world has settled it lands
+/// skewed, so every later frame pays for it (the frame rate a menu toggle
+/// wins back and keeps is this pass re-run). Unset: one cached read and out.
+pub fn shadow_reset_tick() {
+    use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
+
+    /// The seconds asked for, read once; unset or a bad value turns it off.
+    fn after() -> Option<f64> {
+        static SECS: OnceLock<Option<f64>> = OnceLock::new();
+        *SECS.get_or_init(|| {
+            let value = std::env::var("LARP_SHADOW_RESET_ONCE").ok()?;
+            let secs: f64 = value.trim().parse().ok()?;
+            (secs > 0.0).then_some(secs)
+        })
+    }
+
+    /// How long the changed value stands before it is put back.
+    const HOLD: Duration = Duration::from_secs(2);
+    /// `directional_shadow_quality`: the run's sun-shadow quality.
+    const KEY: &str = "directional_shadow_quality";
+
+    struct Run {
+        /// 0 waiting for the world, 1 changed, 2 done.
+        phase: u8,
+        /// The pick the run started with, to give back.
+        original: Pick,
+        /// When the clock started (the first in-world tick).
+        at: Option<Instant>,
+    }
+    static RUN: std::sync::Mutex<Run> =
+        std::sync::Mutex::new(Run { phase: 0, original: None, at: None });
+
+    let Some(secs) = after() else { return };
+    let now = Instant::now();
+    let mut run = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    if run.phase >= 2 {
+        return;
+    }
+    let at = *run.at.get_or_insert(now);
+    match run.phase {
+        // The world is up (only an in-world tick reaches here) and the ask
+        // has waited long enough: one step of the sun-shadow quality.
+        0 if at.elapsed() >= Duration::from_secs_f64(secs) => {
+            let (original, next) = {
+                let mut guard = state();
+                let Some(s) = guard.as_mut() else { return };
+                let Some(o) = option(s, KEY) else { return };
+                let original = o.running.or(o.wanted);
+                let next = Some((original.unwrap_or(0) + 1) % o.def.choices.len());
+                (original, next)
+            };
+            run.original = original;
+            run.phase = 1;
+            run.at = Some(now);
+            drop(run);
+            queue_pick(KEY, next);
+        }
+        // The frame reset has run: put the player's own value back, once.
+        1 if at.elapsed() >= HOLD => {
+            let original = run.original;
+            run.phase = 2;
+            drop(run);
+            queue_pick(KEY, original);
+        }
+        _ => {}
+    }
+}
+
 /// Resolves the legacy UI surface size (`+0x63C/+0x640`) for sub-4K outputs.
 /// Only uses a virtual HUD layout when `ultrawide_output` actually installed one;
 /// standard sub-4K Series X/S outputs (`2560x1440`, `1920x1080`, `1664x936`, `1280x720`)
