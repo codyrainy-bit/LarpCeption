@@ -46,6 +46,37 @@ foreach ($v in $Variants) {
     Copy-Item (Join-Path $root "dist\larp-$v.exe") (Join-Path $stage 'bin\larp.exe') -Force
     Get-ChildItem $here -Filter 'Play-*.bat' | ForEach-Object { Copy-Item $_.FullName $stage -Force }
 
+    # The compiled replacement shaders are the source of truth. The payload's
+    # bin\shader-replace is assembled by hand and can be stale (a whole family of
+    # programs was once left out, which silently killed ray-traced reflections),
+    # so overlay the build's own target\shader-replace and fail if anything is
+    # still missing rather than ship a runtime tree that drops them.
+    $compiled = Join-Path $root 'target\shader-replace'
+    $stageShaders = Join-Path $stage 'bin\shader-replace'
+    if (Test-Path $compiled) {
+        New-Item -ItemType Directory -Force $stageShaders | Out-Null
+        Copy-Item (Join-Path $compiled '*') $stageShaders -Recurse -Force
+        # Relative names must be computed from the enumerated paths themselves.
+        # $stage sits under $env:TEMP, which can be an 8.3 short path, so a
+        # separately-resolved base string does not line up with the long names
+        # the filesystem reports; Directory.GetFiles echoes the root as given.
+        $relNames = {
+            param($base)
+            $b = $base.TrimEnd('\')
+            [System.IO.Directory]::GetFiles($b, '*', [System.IO.SearchOption]::AllDirectories) |
+                ForEach-Object { $_.Substring($b.Length).TrimStart('\') }
+        }
+        $cNames = & $relNames $compiled
+        $sNames = & $relNames $stageShaders
+        $miss = @($cNames | Where-Object { $_ -notin $sNames })
+        if ($miss.Count -gt 0) {
+            throw "shader-replace is missing $($miss.Count) compiled program(s): $($miss -join ', ')"
+        }
+        Write-Host "== ${v}: shader-replace verified, $($sNames.Count) files =="
+    } else {
+        Write-Warning "no $compiled to verify the payload's bin\shader-replace against"
+    }
+
     $zip = Join-Path $root "dist\LarpCeption-$v.zip"
     if (Test-Path $zip) { Remove-Item $zip -Force }
     [System.IO.Compression.ZipFile]::CreateFromDirectory(
