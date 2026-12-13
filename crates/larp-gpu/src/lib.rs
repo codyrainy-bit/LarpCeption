@@ -98,6 +98,7 @@ mod host;
 pub use host::renderer_resetting;
 pub mod nvapi;
 mod indirect;
+pub mod antilag;
 pub mod list;
 #[cfg(feature = "diagnostics")]
 mod loopreport;
