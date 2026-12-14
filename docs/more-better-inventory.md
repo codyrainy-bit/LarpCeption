@@ -2,7 +2,29 @@
 
 Source obtained 2026-12-14 at `C:\Users\Administrator\Desktop\New folder (2)`: a full Rust
 workspace (same crate layout, 450 `.rs`, no `.git`). Inventory only — nothing here is ported
-yet. Verified by file-by-file comparison against this repo (2026-12-14, HEAD `828e288`).
+yet. Verified by file-by-file comparison against this repo (2026-12-14, HEAD `b45ea00`).
+
+## Provenance — verified
+
+His engine is built on **our LarpCeption source**, not a clean copy of it:
+
+- All **70** of our `shaders/replace` sources are present in his tree, identical after
+  line-ending normalisation — including our handwritten sun-shadow form
+  `191ecaed66eea3b1` and the 7 shadow-atlas shaders from our #3096 port. His set is our
+  70 + 203 more (273 sources; `BUILD.txt` declares 100 unique replacement hashes).
+- **324** shared files are byte-identical to our current tree (core crates included).
+- He is **not on our current main**: he has no `LARP_SOUND_THREADS`/MMCSS audio fix, no
+  `LARP_SHADOW_RESET_ONCE`, `LARP_ANTILAG2`, `LARP_OPT_RECORD_PRIORITY`,
+  `LARP_DEPTH_OF_FIELD`, `LARP_STREAM_BUDGET` or `LARP_VRAM_GOVERNOR`. Sync window is
+  around 2026-12-12/13 (has #3096, pre-dates the shadow-reset flag).
+- His `BUILD.txt` (v0.4.1) names `engine_base_commit=4285770…`, `engine_commit=ba57a1d…`,
+  `release_commit=62f413b…`; none exist in our repo, `larpalpatin/LarpCeption`,
+  `larpcity/larp`, his public repo, or the other candidate repos — a private/unpublished
+  engine line, merged with larpcity's Wave 7 / Stage 8, the Frontier launcher and VISE 0.3.1.
+- Consequence: the 203 extra shaders are *his additions on top of our set*; our 70 need no
+  porting. His 132 non-shader additions break down as **45 Frontier launcher files**
+  (1.30 MB), **86 engine files** (larp-shader 49 / 882 KB, larp-gpu 26 / 472 KB,
+  larp-core 3 / 148 KB, apps/larp 6 / 61 KB, larp-hle 2 / 32 KB), and 1 packaging file.
 
 ## Scale
 
