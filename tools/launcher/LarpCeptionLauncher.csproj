@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>LarpCeption Launcher</AssemblyName>
+    <RootNamespace>LarpLauncher</RootNamespace>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="TitanOne.ttf" Condition="Exists('TitanOne.ttf')" LogicalName="LarpLauncher.TitanOne.ttf" />
+  </ItemGroup>
+  <ItemGroup><Compile Remove="fakelarp\**" /><EmbeddedResource Remove="fakelarp\**" /><None Remove="fakelarp\**" /></ItemGroup>
+</Project>
