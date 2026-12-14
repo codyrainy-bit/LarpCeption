@@ -104,26 +104,19 @@ pub fn status() -> String {
     }
 }
 
-/// What the startup says about the switch: on, one line; off, nothing.
+/// What the startup says about the switch: on, one line; off, nothing. Whether NGX
+/// has the feature is known only once the device is made, and `dlss::init` says it.
 pub fn report() {
     static REPORTED: OnceLock<()> = OnceLock::new();
     if !asked() || REPORTED.set(()).is_err() {
         return;
     }
-    if crate::dlss::rr_available() {
-        tracing::info!(
-            switch = "LARP_RR",
-            "Ray Reconstruction: DLSS Super Sampling Denoising (NGX feature 13) upscales from converted \
-             G-buffer guides; a frame whose guides are missing falls back to DLSS SR (LARP_RR_GBUFFER, \
-             LARP_RR_PRESET, LARP_RR_PROBE)"
-        );
-    } else {
-        tracing::info!(
-            switch = "LARP_RR",
-            "Ray Reconstruction: asked for, but NGX's Super Sampling Denoising is not there (its model \
-             nvngx_dlssd.dll is looked for beside the program and on LARP_DLSS_PATH); DLSS SR upscales"
-        );
-    }
+    tracing::info!(
+        switch = "LARP_RR",
+        "Ray Reconstruction: on; NGX's Super Sampling Denoising (feature 13) upscales from converted G-buffer \
+         guides where they are there, and DLSS SR elsewhere (the DLSS init line says whether it is available; \
+         LARP_RR_GBUFFER, LARP_RR_PRESET, LARP_RR_PROBE tune it)"
+    );
 }
 
 pub(crate) fn preset() -> u32 {
@@ -483,6 +476,7 @@ pub(crate) struct Guides {
     pub packed: bool,
     pub converted: bool,
     pub view: Option<View>,
+    _held: Vec<crate::resource::Held>,
 }
 
 /// The guide decision, apart from the resources: whether this frame can run Ray
@@ -538,12 +532,20 @@ fn fallback(why: &str) -> Option<Guides> {
 
 /// A title texture's host copy, kept alive by the caller ([`HostList::keep`]) and by
 /// the returned reference (`ID3D12Resource::clone`): `least` is the size the guides
-/// need of it.
-fn prepared_texture(list: &HostList, address: usize, name: &str, least: [u32; 2]) -> Result<ID3D12Resource, String> {
-    if !crate::resource::live_texture(address) {
+/// need of it. `held` pins the title texture until the guides are done with it.
+fn prepared_texture(
+    list: &HostList,
+    address: usize,
+    name: &str,
+    held: &mut Vec<crate::resource::Held>,
+    least: [u32; 2],
+) -> Result<ID3D12Resource, String> {
+    let Some(pinned) = crate::resource::held_texture(address) else {
         return Err(format!("{name}: texture released"));
-    }
-    let Some(tex) = crate::dlss::input_resource(list, address as *const crate::object::Object) else {
+    };
+    let this = pinned.get();
+    held.push(pinned);
+    let Some(tex) = crate::dlss::input_resource(list, this) else {
         return Err(format!("{name}: no host copy"));
     };
     // SAFETY: live D3D12 resource.
@@ -587,45 +589,46 @@ pub(crate) fn gather(
         return fallback(&why);
     }
     let bound = bound?;
+    let mut held = Vec::new();
     let mut hit_tex = None;
     if !hit_off() {
         let noted = *HIT.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((res, frame)) = noted
             && fresh.contains(&frame)
-            && let Ok(tex) = prepared_texture(list, res, "specular hit distance", [1, 1])
+            && let Ok(tex) = prepared_texture(list, res, "specular hit distance", &mut held, [1, 1])
             && matches!(unsafe { tex.GetDesc() }.Format.0 as u32, 41 | 54)
         {
             hit_tex = Some(tex);
         }
     }
-    let slot_tex = |slot: usize, name: &str| -> Result<ID3D12Resource, String> {
+    let slot_tex = |held: &mut Vec<crate::resource::Held>, slot: usize, name: &str| -> Result<ID3D12Resource, String> {
         let &addr = bound.slots.get(slot).ok_or_else(|| format!("{name}: slot {slot} missing"))?;
-        prepared_texture(list, addr, name, render)
+        prepared_texture(list, addr, name, held, render)
     };
     let view = view(&fresh);
     if map.converts() {
         let mut cache: Vec<(usize, ID3D12Resource)> = Vec::new();
-        let mut get_slot = |slot: usize, name: &str| -> Result<ID3D12Resource, String> {
+        let mut get_slot = |held: &mut Vec<crate::resource::Held>, slot: usize, name: &str| -> Result<ID3D12Resource, String> {
             if let Some((_, t)) = cache.iter().find(|(s, _)| *s == slot) {
                 return Ok(t.clone());
             }
-            let t = slot_tex(slot, name)?;
+            let t = slot_tex(held, slot, name)?;
             cache.push((slot, t.clone()));
             Ok(t)
         };
-        let albedo_in = match get_slot(map.albedo, "albedo") {
+        let albedo_in = match get_slot(&mut held, map.albedo, "albedo") {
             Ok(t) => t,
             Err(why) => return fallback(&why),
         };
-        let normals_in = match get_slot(map.normals, "normals") {
+        let normals_in = match get_slot(&mut held, map.normals, "normals") {
             Ok(t) => t,
             Err(why) => return fallback(&why),
         };
-        let rough_in = match get_slot(map.roughness_slot(), "roughness") {
+        let rough_in = match get_slot(&mut held, map.roughness_slot(), "roughness") {
             Ok(t) => t,
             Err(why) => return fallback(&why),
         };
-        let specular_in = match get_slot(map.specular, "specular") {
+        let specular_in = match get_slot(&mut held, map.specular, "specular") {
             Ok(t) => t,
             Err(why) => return fallback(&why),
         };
@@ -640,7 +643,7 @@ pub(crate) fn gather(
         }
         let specular_mv = map
             .specular_motion
-            .and_then(|slot| slot_tex(slot, "specular motion vectors").ok())
+            .and_then(|slot| slot_tex(&mut held, slot, "specular motion vectors").ok())
             .filter(|t| matches!(unsafe { t.GetDesc() }.Format.0, 16 | 34));
         let made = match convert::record(list, render, convert::Kinds::of(map), &inputs, hit_tex.as_ref(), color, view) {
             Ok(m) => m,
@@ -659,28 +662,29 @@ pub(crate) fn gather(
             packed: true,
             converted: true,
             view,
+            _held: held,
         });
     }
-    let albedo = match slot_tex(map.albedo, "albedo") {
+    let albedo = match slot_tex(&mut held, map.albedo, "albedo") {
         Ok(t) => t,
         Err(why) => return fallback(&why),
     };
-    let specular = match slot_tex(map.specular, "specular") {
+    let specular = match slot_tex(&mut held, map.specular, "specular") {
         Ok(t) => t,
         Err(why) => return fallback(&why),
     };
-    let normals = match slot_tex(map.normals, "normals") {
+    let normals = match slot_tex(&mut held, map.normals, "normals") {
         Ok(t) => t,
         Err(why) => return fallback(&why),
     };
     let roughness = match map.roughness {
         Roughness::Packed => None,
-        Roughness::Slot(s) | Roughness::Gloss(s) => match slot_tex(s, "roughness") {
+        Roughness::Slot(s) | Roughness::Gloss(s) => match slot_tex(&mut held, s, "roughness") {
             Ok(t) => Some(t),
             Err(why) => return fallback(&why),
         },
     };
-    let specular_mv = map.specular_motion.and_then(|s| slot_tex(s, "specular motion vectors").ok());
+    let specular_mv = map.specular_motion.and_then(|s| slot_tex(&mut held, s, "specular motion vectors").ok());
     let hit = hit_tex.filter(|t| {
         // SAFETY: live texture.
         let desc = unsafe { t.GetDesc() };
@@ -697,6 +701,7 @@ pub(crate) fn gather(
         packed: map.roughness == Roughness::Packed,
         converted: false,
         view,
+        _held: held,
     })
 }
 

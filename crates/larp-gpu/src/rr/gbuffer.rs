@@ -291,10 +291,10 @@ pub(crate) fn bound(slots: &[(usize, u32)], depth_resource: usize, depth_format:
     let resolved: Vec<Slot> = slots
         .iter()
         .map(|&(resource, view_format)| {
-            if !crate::resource::live_texture(resource) {
+            let Some(held) = crate::resource::held_texture(resource) else {
                 return Slot { resource: 0, view_format: 0, format: 0, width: 0, height: 0 };
-            }
-            let Some(host_tex) = crate::resource::host_copy_made(resource as *const crate::object::Object) else {
+            };
+            let Some(host_tex) = crate::resource::host_copy_made(held.get()) else {
                 return Slot { resource: 0, view_format: 0, format: 0, width: 0, height: 0 };
             };
             // SAFETY: live host texture; `host_copy_made` keeps it alive.

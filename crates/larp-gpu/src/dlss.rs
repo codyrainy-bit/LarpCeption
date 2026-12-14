@@ -1029,6 +1029,17 @@ pub fn prepare() -> Result<String, String> {
     // Ray Reconstruction's model is its own DLL: NGX has the capability only where
     // the title's copy (or ours, beside the program) ships it.
     let rr_available = rr_capable && rr_runtime_present(model.as_deref());
+    if crate::rr::asked() {
+        if rr_available {
+            tracing::info!("Ray Reconstruction: NGX's Super Sampling Denoising and its model are there");
+        } else {
+            tracing::warn!(
+                "Ray Reconstruction: LARP_RR is on, but NGX's Super Sampling Denoising is not available (its model \
+                 nvngx_dlssd.dll is looked for loaded, beside the program, on LARP_DLSS_PATH and in the working \
+                 directory); DLSS SR upscales this run"
+            );
+        }
+    }
     let _ = NGX.set(Ngx {
         capability: get_capability,
         allocate,
@@ -1047,7 +1058,7 @@ pub fn prepare() -> Result<String, String> {
         preset_name(preset),
         layout.name,
         if negate_jitter { ", jitter negated (LARP_DLSS_JITTER=negate)" } else { "" },
-        if rr_available { ", Ray Reconstruction available" } else { "" }
+        if rr_available && crate::rr::asked() { ", Ray Reconstruction available" } else { "" }
     ))
 }
 

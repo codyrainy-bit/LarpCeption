@@ -2422,12 +2422,39 @@ pub(crate) fn host_copy_made(this: This) -> Option<std::sync::Arc<HostTexture>> 
     hosted_ref(this, false).map(|made| made.0.clone())
 }
 
-/// Whether `address` is still a live title texture's ([`TEXTURES`]): the check a held
-/// address gets before it is followed, so a texture the title released (and another
-/// object may now stand at) is told from one still named (`crate::rr`'s G-buffer
-/// slots).
-pub(crate) fn live_texture(address: usize) -> bool {
-    address != 0 && textures().contains(&address)
+/// Keeps a title texture referenced until dropped: `crate::rr` holds the G-buffer
+/// slots from the binding that named them to the upscale that converts them.
+pub(crate) struct Held(This);
+
+// SAFETY: `This` is a synchronized refcounted title resource address.
+unsafe impl Send for Held {}
+
+impl Held {
+    pub(crate) fn get(&self) -> This {
+        self.0
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        resource_release(self.0);
+    }
+}
+
+/// Pins a live title texture at `address` if it is still registered in [`TEXTURES`]: a
+/// texture leaves the table before it is freed, so a registered one cannot finish
+/// dropping while the table is locked.
+pub(crate) fn held_texture(address: usize) -> Option<Held> {
+    if address == 0 {
+        return None;
+    }
+    let all = textures();
+    if !all.contains(&address) {
+        return None;
+    }
+    let this = address as This;
+    crate::object::add_ref(this);
+    Some(Held(this))
 }
 
 /// Whether `this` is one of our resources (a pointer the title hands back).
