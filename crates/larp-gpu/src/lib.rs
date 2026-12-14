@@ -60,6 +60,8 @@ pub mod dlssfg;
 pub mod dof;
 pub mod mfg;
 pub mod skodar;
+/// DLSS Ray Reconstruction (`LARP_RR`): asked for, reported, never enabled.
+pub mod rr;
 pub mod slfg;
 pub mod ffx;
 pub mod fsr;

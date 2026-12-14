@@ -344,6 +344,10 @@ pub fn load_mods() {
 /// module's real name back, when they are loaded.
 pub fn load_all(host: crate::host_name::Guard) {
     load_mfg();
+    // Ray Reconstruction (`LARP_RR`) is a graphics feature this layer cannot
+    // honour: the switch is read and answered once here, before the title
+    // starts, and changes nothing (`larp-gpu` `rr`).
+    larp_hle::rr::report();
     load_winmm(host.shown_as());
     load_mods();
     drop(host);
