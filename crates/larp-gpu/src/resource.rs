@@ -2422,6 +2422,14 @@ pub(crate) fn host_copy_made(this: This) -> Option<std::sync::Arc<HostTexture>> 
     hosted_ref(this, false).map(|made| made.0.clone())
 }
 
+/// Whether `address` is still a live title texture's ([`TEXTURES`]): the check a held
+/// address gets before it is followed, so a texture the title released (and another
+/// object may now stand at) is told from one still named (`crate::rr`'s G-buffer
+/// slots).
+pub(crate) fn live_texture(address: usize) -> bool {
+    address != 0 && textures().contains(&address)
+}
+
 /// Whether `this` is one of our resources (a pointer the title hands back).
 pub(crate) fn is_resource(this: This) -> bool {
     // SAFETY: the caller's pointer is an object of ours or null.

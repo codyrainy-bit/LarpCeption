@@ -1,215 +1,148 @@
-# DLSS Ray Reconstruction (`LARP_RR`): feasibility report
+# DLSS Ray Reconstruction (`LARP_RR`)
 
-**Verdict: not cleanly feasible in this codebase.** Ray Reconstruction needs a
-superset of DLSS's inputs — world normals, roughness, diffuse albedo, specular
-albedo and a specular hit distance — none of which reach the host, and the
-Streamline integration loads and evaluates only the frame-generation features.
-`LARP_RR` is therefore read and *answered* (one `tracing::warn!` naming what is
-missing), never obeyed: it is off by default and changes no rendering. This
-document records the evidence and the shortest patch that would make RR real.
+`LARP_RR=1` answers the title's upscale with NGX's **Super Sampling Denoising**
+(`NVSDK_NGX_Feature_SuperSamplingDenoising`, feature **13**, model
+`nvngx_dlssd.dll`) instead of DLSS Super Resolution (feature **1**), feeding it the
+G-buffer guides the title's own upscale does not carry to the host. It is **off by
+default**; with it off every path below is a cached `false` and rendering is
+unchanged.
 
----
+This replaced an earlier report-only switch: the guides are not on the FidelityFX
+dispatch, but they *are* in the title's G-buffer pass, and the layer can read that
+pass's targets by the addresses its `OMSetRenderTargets` names.
 
-## 1. What Ray Reconstruction is, and what it needs
+## 1. The seam
 
-Ray Reconstruction is the Streamline feature `kFeatureRayReconstruction`
-(`sl.dlss_d.dll`, model `nvngx_dlssd.dll`). It replaces **both** a title's
-ray-tracing denoiser **and** its super-resolution in a single pass, so it takes
-the union of what each needs:
-
-| Input | RR | DLSS SR | this layer has it? |
-|---|---|---|---|
-| colour (scaling input) | yes | yes | yes |
-| depth | yes | yes | yes |
-| motion vectors | yes | yes | yes |
-| exposure / pre-exposure | yes | yes | yes |
-| jitter | yes | yes | yes |
-| **world normals** | yes | no | **no** |
-| **roughness** | yes | no | **no** |
-| **diffuse albedo** | yes | no | **no** |
-| **specular albedo** | yes | no | **no** |
-| **specular hit distance** (optional) | yes | no | **no** |
-
-Streamline also wants `slSetFeatureLoaded(kFeatureRayReconstruction, true)` and
-an `slEvaluateFeature(kFeatureRayReconstruction, frameToken, tags, ...)` in place
-of the upscale evaluation, with `slSetConstants` (view/clip matrices and jitter)
-already in place. None of that exists here yet.
-
-## 2. What this layer's upscaler path actually is (and is not)
-
-The layer does **not** drive the upscaler through Streamline. It hooks the
-title's FidelityFX entry points and answers them itself:
-
-- `crates/larp-gpu/src/dlss.rs:334-338` — `CREATE_UPSCALE`/`DISPATCH_UPSCALE`/
-  `QUERY_*` are the `FfxApi` description types the hooks recognise.
-- `crates/larp-gpu/src/dlss.rs:1231` — `create_context` makes a `Context` and
-  chooses DLSS/FSR/DittoSR/XeSS (`dlss.rs:1240-1255`).
-- `crates/larp-gpu/src/dlss.rs:349` — DLSS is `NGX_FEATURE_SUPER_SAMPLING = 1`,
-  a **NGX** feature (`nvngx_dlss.dll`), not a Streamline one.
-- `crates/larp-gpu/src/dlss.rs:1422` — `make_feature` builds that NGX feature;
-  `dlss.rs:1568` — `dispatch` evaluates it.
-
-**The dispatch it intercepts is a FidelityFX FSR3-upscaler description.** Every
-field the layer reads is an upscaler field (`crates/larp-gpu/src/dlss.rs:1587-1593`):
+The layer never uses Streamline for the upscaler. It hooks the title's FidelityFX
+entry points (`crates/larp-gpu/src/dlss.rs`): `create_context` makes a `Context` and
+`dispatch` answers `DISPATCH_UPSCALE`. That description carries colour (0x18), depth
+(0x48), motion vectors (0x78), exposure (0xA8), reactive (0xD8), output (0x138),
+jitter (0x168), sizes (0x178/0x180), the reset (0x198) and the dispatch flags (0x1AC)
+— and nothing else. The guides come from the title's G-buffer pass instead.
 
 ```
-resource(0x18) colour     resource(0x48) depth      resource(0x78) motion vectors
-resource(0xA8) exposure    resource(0xD8) reactive   resource(0x138) output
-read(0x168) jitter         read(0x170) scale         read(0x178) render size
-read(0x180) upscale size   read(0x190) frame ms      read(0x194) pre-exposure
-read(0x198) reset          read(0x1AC) dispatch flags
+draw.rs set_targets ──► rr::gbuffer::bound   (address + view format per slot)
+                              │  matches LARP_RR_GBUFFER's pass description
+                              ▼
+                        SizeCache: newest binding per size, per frame
+                              │
+dlss.rs dispatch ──► rr::gather ──► rr::convert::record (compute pass into RGBA16F guides)
+                              │                    │
+                              │                    └► persistent descriptor-heap ring
+                              ▼
+                  NGX feature 13 evaluate (or DLSS SR when the guides are missing)
 ```
 
-That struct is the FSR API's. It has **no** normals, roughness, albedo, specular
-or hit-distance members — those are not part of the FSR3 upscaler description at
-all. So the RR superset cannot be fed from the one place the layer sees the
-title's upscaling. The layer is not "missing a wire"; the wire it would need is
-not on the connector.
+## 2. Where the guides live, and how they are found
 
-## 3. The Streamline integration cannot load or evaluate RR
+`rr::gbuffer` watches every `OMSetRenderTargets` the title makes (from
+`draw.rs::set_targets`, only while `rr::watching()` — the switch is on or a probe
+runs). A binding is the configured pass when:
 
-`crates/larp-gpu/src/slfg.rs` is the whole Streamline integration (re-exported as
-`larp_hle::slfg`, `crates/larp-hle/src/lib.rs:61`). It exists for DLSS frame
-generation and Reflex only:
+- every slot matches the description's format (a `_` slot must be null),
+- the depth view is set,
+- the slots the description *names* (albedo, specular, normals, roughness, and
+  `specmv` where given) are all live and at one size.
 
-- `slfg.rs:228` — `const PLUGINS: [&str; 4] = ["sl.common.dll", "sl.dlss_g.dll",
-  "sl.reflex.dll", "sl.pcl.dll"];` — **`sl.dlss_d.dll` is not here**, so
-  `find_runtime` (`slfg.rs:241-253`) never looks for it and `init` never loads it.
-- `slfg.rs:297` — `let features = [abi::FEATURE_DLSS_G, abi::FEATURE_REFLEX,
-  abi::FEATURE_PCL];` — RR is never in `slInit`'s feature list.
-- `slfg.rs:122-135` — the `Sl` struct resolves `set_constants`, `set_tag_for_frame`,
-  `get_feature_function`, … but **not** `slSetFeatureLoaded` and not
-  `slEvaluateFeature`, so even if a plugin were present there is no code path to
-  load or evaluate an RR feature.
-- `crates/larp-gpu/src/slfg/abi.rs:64-68` — the feature constants stop at
-  `FEATURE_DLSS = 0`, `FEATURE_REFLEX = 3`, `FEATURE_PCL = 4`, `FEATURE_DLSS_G =
-  1000`; there is no `FEATURE_DLSS_RR`. The FFI types for the two missing calls
-  exist but are unused (`abi.rs:650-652`).
-- The ABI's buffer list (`abi.rs:70-78`) has depth, motion vectors and exposure,
-  but no normals/roughness/albedo/specular buffers either.
+The built-in description is the one the title uses:
 
-So "swap the upscaler" is not a small change here: the upscaler is NGX-based and
-RR is a Streamline feature, and the Streamline half of the codebase was never
-built for a super-resolution (let alone RR) evaluate.
+```
+pass:29/28/28/28/34/28,albedo:0,specular:2f0sq,normals:1oct24,roughness:1gloss
+```
 
-## 4. Where the extra buffers live in this title, and why they are unreachable
+— six targets at `R8G8B8A8_UNORM_SRGB` (29), `R16G16B16A16_FLOAT` (28) ×3,
+`R16G16_UNORM` (34) and `R16G16B16A16_FLOAT`; albedo in slot 0, specular F0-squared
+in slot 2, 24-bit octahedral normals in slot 1 with gloss in its alpha. `LARP_RR_GBUFFER`
+replaces it (`pass:<f>/<f>/…`, `albedo:<slot>`, `specular:<slot>[f0|f0sq]`,
+`normals:<slot>[oct24]`, `roughness:<slot>[a|gloss]`, `specmv:<slot>`; `none` turns
+detection off). `LARP_RR_PROBE=<frames>` (`1` → 120) dumps every binding — formats,
+sizes, depth — to `%TEMP%\rr-gbuffer-probe.txt` (or `LARP_RR_PROBE_DIR`), so a new
+scene or build can be described from the log rather than guessed at.
 
-The buffers do exist inside the title's pipeline: the layer has hand-written
-SM 6.6 replacements for the GBuffer-shading pixel shader and for the GI
-temporal pass, and those write exactly the RR inputs:
+A binding stays fresh for four frames (`LARP_RR_FRESH_FRAMES`, only ever shorter): the
+title's fades may reuse last frame's G-buffer for a few frames, and the guide must not
+be older than that.
 
-- `shaders/replace/b0e293b1b8fa5a77.pixel.hlsl:413` — *"Specular reflectance
-  (target2.xyz) and diffuse albedo (target0.xyz)"*, with the 24-bit octahedral
-  **normal** packed at `:402-411` and roughness blended alongside
-  (`shaders/replace/prop_foliage_gbuffer.hlsli`).
-- `shaders/replace/34fb51b8a0312e82.compute.hlsl:1` — *"Temporal GI reprojection &
-  accumulation (diffuse, specular, translucent, half-res RGB565)"* — the title's
-  own **denoiser/accumulator**, the pass RR would have to replace.
-- `shaders/replace/2dc364df5d3278b8.compute.hlsl:88` — the ray/projection pass
-  (`reconstruct_ray`).
-- `crates/larp-gpu/src/indirect.rs:520` — the layer even names a denoise shader
-  by hash (`DenoiseShadowMaskLDSPacked`), but only to schedule its indirect
-  dispatch.
+## 3. The conversion pass
 
-The problem is that all of this is **per-shader and inside the title's own
-resources**. Nothing in `crates/larp-gpu` classifies a host resource *pointer* as
-"world normals", "roughness", "diffuse albedo", "specular albedo" or
-"specular hit distance": a repo-wide search for those roles finds only shader
-comments and non-graphics hits (e.g. `primitive.rs` "subnormals", `rt.rs`
-per-lane normals). There is no GBuffer role table, no resource-role tagging, and
-no host-side object that holds these buffers. The title's denoiser runs *before*
-its upscaler, so by the time the layer sees the FSR upscale dispatch the
-denoising has already happened and only the denoised colour remains.
+`rr/convert.rs` records one compute dispatch into the title's own list, immediately
+before the upscaler's:
 
-RR is also in the wrong place structurally: it is meant to replace the denoiser.
-This layer sees the title's denoise/GI dispatches as *translated shaders*
-(`shaders/replace/…`, `shader_replace.rs`), not as a step it owns, so there is no
-seam at which to substitute an RR pass.
+- **diffuse albedo** — the target's RGB, through an sRGB SRV where the backing is
+  typeless (linearized by the hardware);
+- **specular albedo** — `EnvBRDFApprox2(F0, roughness², N·V)`, with F0 squared
+  pre-squared back (`x²(2−x²)`);
+- **normals + roughness** — 24-bit octahedral normals decoded and normalized,
+  `roughness = 1 − gloss` where the map says gloss, packed into alpha when the map
+  says `a`;
+- **reactive mask** (`R8_UNORM`) from the colour's luma, only when a colour input
+  exists (the title's own reactive mask, when it names one, wins);
+- **hit distance** (`R16F`), resampled, only when a hit-distance texture was noted.
 
-## 5. Corroboration
+Unwritten texels are `0.5` grey for albedo (never black), zero specular and a zero
+normal. The pass is compiled once per `Kinds` (oct24 / gloss / packed / specular
+kind) with `D3DCompile`; guide textures are made once per render size, and the
+shader-visible descriptor heap is a **ring**: a slot's token is held by the list that
+names its views (`HostList::hold`) until that list has run, so a slot whose token only
+the ring holds may be rewritten. The ring starts at six slots, doubles into a new heap
+when every slot is in flight, and past 48 slots a conversion takes a heap of its own.
+Guide textures are accounted in `hostmem::Pool::RayReconstruction`.
 
-- `docs/merge-instructions.md:313` still lists *"Ray Reconstruction (`rr/` +
-  `rr/convert.rs` persistent descriptor heap ring)"* as an item to merge — it is
-  not present in this tree (a repo-wide search for `RayReconstruction`,
-  `dlss_d`, `nvngx_dlssd` finds nothing but unrelated hits).
-- `docs/merge-instructions.md:292` and `crates/larp-gpu/src/cardmem.rs:336-345`
-  show the intended shape: `UPSCALER_ROOM` gated on *"FG/RR active"*, but the
-  code gates it on `fg_active()` only — RR was never wired in.
+## 4. Feature 13, and the fallback
 
-## 6. What was implemented instead
+`dlss.rs` makes the RR feature in its own slot (`Context::rr_feature`), keyed by the
+render/output size, auto exposure and the map's packed flag. Its creation sets
+`DLSS.Denoise.Mode=1`, `DLSS.Roughness.Mode=<packed>`, `DLSS.Use.HW.Depth=1` and the
+`RayReconstruction.Hint.Render.Preset.*` hints (`LARP_RR_PRESET`, letters A–G/J–M or
+a number, F by default); it is available only when
+`SuperSamplingDenoising.Available == 1` **and** `nvngx_dlssd.dll` is found (loaded,
+beside the program, on `LARP_DLSS_PATH`, or in the working directory).
 
-Because RR cannot be enabled honestly, `LARP_RR` is a **reported-only** switch:
+Each dispatch evaluates RR with `DLSS.Input.DiffuseAlbedo`,
+`DLSS.Input.SpecularAlbedo`, `GBuffer.Normals`, `GBuffer.Roughness`,
+`DLSSD.SpecularHitDistance`, `GBuffer.SpecularMvec`, `DLSS.Input.Bias.Current.Color.Mask`,
+`WorldToViewMatrix` and `ViewToClipMatrix` beside the usual inputs.
 
-- `crates/larp-gpu/src/rr.rs` — `asked()` (env parse via `larp_core::switch`:
-  `1`/`on`/`true`/`yes` on, everything else and unset off), the pure `verdict()`
-  gate, the `MISSING` line, and `report()`, which warns once.
-- `crates/larp-gpu/src/lib.rs` — `pub mod rr;`; `crates/larp-hle/src/lib.rs`
-  re-exports it as `larp_hle::rr`.
-- `apps/larp/src/mods.rs` `load_all` calls `larp_hle::rr::report()` once, before
-  the title starts: an enabling `LARP_RR` produces exactly one
-  `tracing::warn!(switch = "LARP_RR", …)` naming the missing buffers and DLLs,
-  and nothing else changes. Unset/off is a no-op, so DLSS, FSR, DittoSR, XeSS and
-  DLSS-G behaviour is untouched.
-- `docs/environment-variables.md` documents the switch.
+On any frame the guides are missing, `rr::gather` returns `None` and the ordinary
+DLSS SR feature upscales that frame — transparently, except for one `warn!` per
+distinct reason (`used`/`fell_back` counters included):
 
-## 7. Minimal patch outline that would make RR work
+- `colour input is not HDR` (the guides are only meaningful on the HDR path);
+- `G-buffer <pass> not yet seen`, or `G-buffer size WxH != render WxH`;
+- `G-buffer <pass> not bound in the last N frames` (a fade or a cut);
+- `<slot>: texture released` / `no host copy` / `smaller than render`;
+- `LARP_RR_GBUFFER invalid: …`, `LARP_RR_GBUFFER=none disables G-buffer detection`;
+- `NGX could not create the Ray Reconstruction feature`;
+- `NGX EvaluateFeature refused Ray Reconstruction (0x…)` — after 30 consecutive
+  refusals the switch gives up for the run (`status()` says so) and SR stays.
 
-This is genuinely multi-part work; the outline below is the shortest honest path.
-It assumes an opt-in `LARP_RR` and that the three frame-generation paths stay
-byte-for-byte as they are when the switch is off.
+Switching between the two denoisers resets NGX's history once (a camera cut's reset
+is passed through as well).
 
-**A. Carry the missing buffers to the host.** The hard part, and the reason this
-is not a flag.
+## 5. What is not wired yet
 
-1. Add a resource-role registry (a new `crates/larp-gpu/src/rr/roles.rs`, or a
-   table beside `texture.rs`): map a `This` (host resource) to a role
-   (`WorldNormal`, `Roughness`, `DiffuseAlbedo`, `SpecularAlbedo`,
-   `SpecularHitDistance`, `NoisyRtsColor`). Populate it where the layer already
-   knows the role:
-   - `shaders/replace/b0e293b1b8fa5a77.pixel.hlsl` writes target0/1/2 through
-     known RTV slots: capture those RTVs at that program's draws
-     (`crates/larp-gpu/src/draw.rs`, the pass where the GBuffer pixel shader is
-     bound) into the registry.
-   - the RT GI/denoise passes (`shaders/replace/34fb51b8a0312e82.compute.hlsl`,
-     `2dc364df5d3278b8.compute.hlsl`) name their inputs/outputs in their
-     `.views`/UAV slots — capture the noisy GI colour and hit distance there.
-   - invert the packed normal (`:402-411`) or ask the shader to emit a linear
-     normal the first frame RR runs.
-2. Keep the registry keyed per frame so stale pointers are never handed to RR.
+Two inputs of the reference implementation need an observer of the title's own
+programs, which this tree does not have (VODKA's `draw.rs` `observe_rr_dispatch`,
+keyed by shader hash):
 
-**B. Load and evaluate the Streamline RR feature.** New, or an extension of
-`slfg.rs`:
+- **the camera view** (`rr::note_view`): without it the conversion uses its fixed
+  `N·V = 0.5` for `EnvBRDFApprox2`, which is what the reference falls back to when the
+  camera is absent (`LARP_RR_CAMERA`, `LARP_RR_TRANSLATION` therefore change nothing
+  here yet);
+- **the specular hit distance** (`rr::note_hit_distance`): the guides pass no hit
+  distance, and NGX treats it as optional (the map's built-in `specmv` slot, when the
+  title has one, still reaches `GBuffer.SpecularMvec`).
 
-3. `slfg/abi.rs`: add `pub const FEATURE_DLSS_RR: u32 = 1001;` and the RR buffer
-   type constants (`NORMALS`, `ROUGHNESS`, `DIFFUSE_ALBEDO`, `SPECULAR_ALBEDO`,
-   `SPECULAR_HIT_DISTANCE`; see Streamline `sl_common.h`'s `BufferType`).
-4. `slfg.rs`: when `LARP_RR` is on, add `"sl.dlss_d.dll"` to the required files
-   (`PLUGINS`/`find_runtime`), add `FEATURE_DLSS_RR` to the `slInit` feature list
-   (`slfg.rs:297`), resolve `slSetFeatureLoaded`/`slEvaluateFeature` in the `Sl`
-   struct (`slfg.rs:122-135`), and `slSetFeatureLoaded(FEATURE_DLSS_RR, true)`.
-5. Evaluate RR in the present/upscale path: at `dlss.rs:1568`'s `dispatch`,
-   with RR on, tag the colour/depth/motion-vector/exposure resources plus the
-   registry's normal/roughness/albedo/hit-distance resources for the frame token
-   and `slEvaluateFeature(FEATURE_DLSS_RR, …)`, writing to the same output the
-   DLSS path writes to (`dlss.rs:1718`'s `output`/`sharpen`).
+Both hooks exist with the reference's signatures and tests, so wiring them is a hook
+where a dispatch's constant-buffer view and a texture view are already resolved
+(`draw.rs`) plus a call, not a change to this module.
 
-**C. Denoiser and swap semantics.**
+## 6. Tests
 
-6. Decide per-frame whether to *also* run the title's denoiser (cheap fallback,
-   RR gets denoised colour — wrong but harmless) or to skip the denoise/GI
-   accumulation dispatches RR replaces (correct, and requires letting the
-   replacements at `34fb51b8a0312e82`/`2dc364df5d3278b8` be suppressed). Start
-   with "RR consumes denoised colour + GBuffer" and prove the RR API path first.
-7. Make RR *replace* the DLSS/FSR upscaler for RT frames (do not run both), and
-   extend `cardmem.rs:338` `placement_cap` to take RR into account as the
-   upstream note intends.
-
-**D. Gate and honesty.**
-
-8. `rr::verdict()` becomes `Off`/`Enabled` instead of `Off`/`Unavailable`, and
-   `MISSING`/`report()` are replaced by the real enable path — with a warning
-   when the plugin, model or any registry input is missing, exactly as the rest
-   of the layer does.
-
-Until A–C exist, enabling RR would feed a driver feature undefined data, which
-is worse than not having it; hence the report-only switch in §6.
+`cargo test -p larp-gpu` covers the pure parts: the switch words
+(`1`/`on`/`true`/`yes` on, everything else off), the G-buffer description parser and
+its rejections, the built-in map's shape, the guide decision and each of its fallback
+reasons, the ring's slot discipline and growth, the per-size target reuse, the
+shader's optional-write flags, the 24-bit octahedral decode, the preset table, and the
+camera-view matrix. The conversion program itself is compiled from its HLSL in a test
+(`FXC cs_5_1`), so a shader edit cannot pass unnoticed.

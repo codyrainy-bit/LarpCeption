@@ -29,7 +29,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use larp_game::hooks::SettingsManager;
-use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, size, size_of};
+use larp_game::settings::{
+    BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of,
+};
 
 pub use menu::{
     BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_pad, input,
@@ -301,7 +303,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "2" if s.target == Target::TextureDetail => Some(2.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
-        Target::NvapiCvv => match text.trim().to_ascii_lowercase().as_str() {
+        Target::NvapiCvv | Target::ScreenEffect(_) => match text.trim().to_ascii_lowercase().as_str() {
             "0" | "off" | "false" | "no" => Some(0.0),
             "1" | "on" | "true" | "yes" => Some(1.0),
             _ => None,
@@ -350,6 +352,10 @@ fn ours(target: Target, value: Option<f64>) {
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop_setting(value.map(|v| v as u32)),
         Target::NvapiCvv => larp_gpu::nvapi::ask(value.is_some_and(|v| v >= 0.5)),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
+        // Read once, at the first translation.
+        Target::ScreenEffect(ScreenEffect::DepthOfField) => {
+            larp_gpu::shader_cache::ask_depth_of_field(value.is_none_or(|v| v >= 0.5));
+        }
         Target::Language => {
             const LANG_TAGS: [&str; 10] =
                 ["en", "de", "fr", "pl", "tr", "zh-CN", "zh-TW", "es", "pt-BR", "ru"];
@@ -404,7 +410,11 @@ fn ours_status(target: Target) -> String {
         Target::FrameGenerator => larp_gpu::dlssfg::status(),
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
         Target::NvapiCvv => larp_gpu::nvapi::status(),
-        Target::Language | Target::FirstPerson | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
+        Target::Language
+        | Target::FirstPerson
+        | Target::ScreenEffect(_)
+        | Target::Field { .. }
+        | Target::OutputSize { .. } => String::new(),
     }
 }
 
@@ -826,6 +836,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::TextureDetail
             | Target::NvapiCvv
             | Target::FirstPerson
+            | Target::ScreenEffect(_)
             | Target::Language => None,
         }
     }
@@ -873,6 +884,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::TextureDetail
             | Target::NvapiCvv
             | Target::FirstPerson
+            | Target::ScreenEffect(_)
             | Target::Language => {}
         }
     }
@@ -1201,7 +1213,7 @@ fn thread() -> String {
 mod tests {
     use std::path::PathBuf;
 
-    use larp_game::settings::{BLOCK_SIZE, SETTINGS, Setting, Target, size_of};
+    use larp_game::settings::{BLOCK_SIZE, SETTINGS, ScreenEffect, Setting, Target, When, size_of};
 
     use super::{
         Opt, Pick, State, applying, env, file, get, legacy_ui_size, menu, parse, put, state,
@@ -1321,5 +1333,54 @@ mod tests {
         assert_eq!(scale_from_env("0.75"), Some(("0.75".to_owned(), 0.75)));
         assert_eq!(scale_from_env("0.2"), None);
         assert_eq!(scale_from_env("junk"), None);
+    }
+
+    /// `depth_of_field` read from a variable of its own, so the user's
+    /// environment cannot race it.
+    fn depth_of_field_from_env(value: &str) -> Option<(String, f64)> {
+        const VAR: &str = "LARP_TEST_446_DEPTH_OF_FIELD";
+        let def = SETTINGS
+            .iter()
+            .find(|s| s.target == Target::ScreenEffect(ScreenEffect::DepthOfField))
+            .expect("depth_of_field setting exists");
+        let s = Setting {
+            env: Some(VAR),
+            ..*def
+        };
+        // SAFETY: only this test reads or writes this variable.
+        unsafe { std::env::set_var(VAR, value) };
+        let got = env(&s);
+        // SAFETY: as above.
+        unsafe { std::env::remove_var(VAR) };
+        got
+    }
+
+    /// `LARP_DEPTH_OF_FIELD=0` (or off, false, no) leaves the title's depth
+    /// of field out; `1` (or on, true, yes) keeps it, as does no variable at
+    /// all. The row takes effect at the next start.
+    #[test]
+    fn depth_of_field_env_zero_leaves_it_out_and_one_keeps_it() {
+        let def = SETTINGS
+            .iter()
+            .find(|s| s.target == Target::ScreenEffect(ScreenEffect::DepthOfField))
+            .expect("depth_of_field setting exists");
+        assert_eq!(def.key, "depth_of_field");
+        assert_eq!(def.env, Some("LARP_DEPTH_OF_FIELD"));
+        assert!(matches!(def.when, When::Start(_)));
+        // The file's own words: off first, on second.
+        assert_eq!(parse(def, "off"), Some(Some(0)));
+        assert_eq!(parse(def, "on"), Some(Some(1)));
+        assert_eq!(parse(def, "0"), Some(Some(0)));
+        assert_eq!(parse(def, "1"), Some(Some(1)));
+        assert_eq!(parse(def, "junk"), None);
+
+        assert_eq!(depth_of_field_from_env("0"), Some(("0".to_owned(), 0.0)));
+        assert_eq!(depth_of_field_from_env("off"), Some(("off".to_owned(), 0.0)));
+        assert_eq!(depth_of_field_from_env(" False "), Some(("False".to_owned(), 0.0)));
+        assert_eq!(depth_of_field_from_env("no"), Some(("no".to_owned(), 0.0)));
+        assert_eq!(depth_of_field_from_env("1"), Some(("1".to_owned(), 1.0)));
+        assert_eq!(depth_of_field_from_env("ON"), Some(("ON".to_owned(), 1.0)));
+        assert_eq!(depth_of_field_from_env("yes"), Some(("yes".to_owned(), 1.0)));
+        assert_eq!(depth_of_field_from_env("2496"), None);
     }
 }

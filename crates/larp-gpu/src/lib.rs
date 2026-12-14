@@ -56,11 +56,14 @@ pub mod tableslots;
 pub mod bvh;
 pub mod dlss;
 pub mod dlssfg;
-/// The programs of the title's depth of field, listed; nothing acts on them yet.
+/// The programs of the title's depth of field, and the switch that leaves the
+/// effect out (`depth_of_field`, `LARP_DEPTH_OF_FIELD`).
 pub mod dof;
 pub mod mfg;
 pub mod skodar;
-/// DLSS Ray Reconstruction (`LARP_RR`): asked for, reported, never enabled.
+/// DLSS Ray Reconstruction (`LARP_RR`): NGX's Super Sampling Denoising
+/// (feature 13) over the title's G-buffer guides, falling back to DLSS SR on a
+/// frame whose guides are missing.
 pub mod rr;
 pub mod slfg;
 pub mod ffx;

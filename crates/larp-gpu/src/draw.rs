@@ -3386,6 +3386,23 @@ impl State {
         if self.depth_view.is_some_and(|record| crate::resource::depth_and_unordered(record.resource)) {
             crate::resource::DEPTH_UNORDERED[1].fetch_add(1, Ordering::Relaxed);
         }
+        // Ray Reconstruction watches for the G-buffer pass: the targets by address and
+        // view format, so its guides can be converted from them at the upscale
+        // (`crate::rr`); nothing is resolved unless the switch is on or a probe runs.
+        if crate::rr::watching() {
+            let slots: Vec<(usize, u32)> = handles
+                .iter()
+                .map(|&handle| match crate::descriptor::rtv_record(handle) {
+                    Some(record) => (record.resource as usize, record.desc().map_or(0, |desc| desc.Format.0 as u32)),
+                    None => (0, 0),
+                })
+                .collect();
+            let depth_format = self
+                .depth_view
+                .and_then(|record| record.depth_desc())
+                .map_or(0, |desc| desc.Format.0 as u32);
+            crate::rr::gbuffer::bound(&slots, depth as usize, depth_format, self.target_views.len() == handles.len());
+        }
         self.targets_viewed(list);
     }
 

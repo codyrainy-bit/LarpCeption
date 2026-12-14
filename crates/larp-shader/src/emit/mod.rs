@@ -114,6 +114,7 @@ mod lower;
 mod made;
 mod meshexact;
 mod own_bits;
+mod postfx;
 mod rect;
 mod sampler;
 mod shader;
@@ -131,6 +132,7 @@ pub use interphigh::{
     InterpHigh, interp_high_half, interp_high_half_setting, summary as interp_high_half_summary,
 };
 pub use meshexact::{MeshExact, mesh_exact, mesh_exact_setting, summary as mesh_exact_summary};
+pub use postfx::{Strips, postfx_strips_for, with_postfx_strips};
 pub use lower::{
     heap_first_lane, host_is_amd, host_nvidia, host_uses_wave32, set_host_amd, set_host_max_wave,
     set_host_nvidia,
@@ -499,6 +501,11 @@ fn translated_program(c: &Container) -> Result<NativeProgram, ShaderError> {
             offset: 0,
             what: "a container without a vertex, pixel, compute or mesh program",
         })?;
+    // The screen effects [`with_postfx_strips`] leaves out, in the console code before anything
+    // reads it: every form and retry of [`translate`] starts from this program (as Darner's
+    // `translate_plain`). Before [`tile_balance`], whose patch would change the code a rule by
+    // hash is keyed on.
+    postfx::apply(&mut native);
     tile_balance::apply(c.raw, &mut native);
     Ok(native)
 }
